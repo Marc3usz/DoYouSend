@@ -23,6 +23,25 @@ const (
 	SenderMissing  SenderStatus = "missing"  // the provider no longer knows it
 )
 
+// The life of a sender identity:
+//
+//	request ──> pending ──(owner clicks the link)──> verified
+//	            pending ──(gone at the provider)──> missing ──(checked again)──> pending | verified | missing
+//
+// Verified is final here: Status does not ask the provider again and Resend
+// refuses. A missing identity is checked like a pending one; the way out is
+// to remove it and request it again. Every check maps the provider's answer
+// with senderStatusFromCheck.
+func senderStatusFromCheck(verified, gone bool) SenderStatus {
+	switch {
+	case gone:
+		return SenderMissing
+	case verified:
+		return SenderVerified
+	}
+	return SenderPending
+}
+
 // SenderIdentity mirrors a row of user_sender_identities.
 type SenderIdentity struct {
 	UserID     string
@@ -173,10 +192,7 @@ func (s *Senders) Request(ctx context.Context, actor User, userID string) (Sende
 	if err != nil {
 		return SenderIdentity{}, fmt.Errorf("create sender identity: %w", err)
 	}
-	status := SenderPending
-	if ps.Verified {
-		status = SenderVerified
-	}
+	status := senderStatusFromCheck(ps.Verified, false)
 	now := s.svc.now()
 	created, err := s.store.CreateSenderIdentity(ctx, SenderIdentity{
 		UserID: user.ID, Provider: opts.Provider, ProviderID: ps.ID,
@@ -203,17 +219,12 @@ func (s *Senders) Status(ctx context.Context, userID string) (SenderIdentity, er
 	if id.Status == SenderVerified || !s.ours(id) {
 		return id, nil
 	}
-	status := SenderPending
 	ps, err := s.verifier.GetSender(ctx, id.ProviderID)
-	switch {
-	case errors.Is(err, ErrSenderGone):
-		status = SenderMissing
-	case err != nil:
+	gone := errors.Is(err, ErrSenderGone)
+	if err != nil && !gone {
 		return SenderIdentity{}, fmt.Errorf("check sender identity: %w", err)
-	case ps.Verified:
-		status = SenderVerified
 	}
-	return s.store.SaveSenderStatus(ctx, id.UserID, status, s.svc.now())
+	return s.store.SaveSenderStatus(ctx, id.UserID, senderStatusFromCheck(ps.Verified, gone), s.svc.now())
 }
 
 // List returns every stored identity as last checked; it calls no provider.
@@ -239,7 +250,7 @@ func (s *Senders) Resend(ctx context.Context, actor User, userID string) error {
 	}
 	if err := s.verifier.ResendVerification(ctx, id.ProviderID); err != nil {
 		if errors.Is(err, ErrSenderGone) {
-			_, _ = s.store.SaveSenderStatus(ctx, id.UserID, SenderMissing, s.svc.now())
+			_, _ = s.store.SaveSenderStatus(ctx, id.UserID, senderStatusFromCheck(false, true), s.svc.now())
 		}
 		return fmt.Errorf("resend sender verification: %w", err)
 	}

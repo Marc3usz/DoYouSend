@@ -31,7 +31,7 @@ konto zablokowane), `last_login_at` (0004).
 **`sessions`** (0004) — `token_hash` (PK), `user_id`, `created_at`, `expires_at`.
 
 **`recipients`** — `id`, `first_name`, `last_name`, `email`, `phone` (E.164), `type`,
-`created_at`, `updated_at`.
+`contact_preference` (0014: `email`, `sms` albo NULL = brak preferencji), `created_at`, `updated_at`.
 
 **`recipient_classes`** (0003) — `recipient_id`, `class_name` (znormalizowana, np. `3A`);
 klucz główny na parze.
@@ -46,7 +46,9 @@ klucz główny na parze.
   użytkownik);
 - wybór: `selected_groups` (jsonb: id i nazwa grupy w chwili wysyłki),
   `selected_recipient_ids` (0005, osoby wybrane ręcznie), `excluded_recipient_ids` (0008),
-  `channels` (0011, kanały wysyłki — oba albo jeden, ADR-0019);
+  `channels` (0011, kanały wysyłki — oba albo jeden, ADR-0019), `respect_preferences` (0014:
+  wysyłka wedle preferencji — osoba z `contact_preference` dostaje wiadomość tym kanałem albo
+  drugim, gdy ten nie działa, a `channels` to droga zapasowa dla osób bez preferencji);
 - nadawca e-maila: `from_email`, `from_name`, `reply_to` (0011, ADR-0021; NULL we wsadach
   sprzed migracji — wtedy `EMAIL_FROM` z chwili wysyłki);
 - podsumowanie: `recipient_count`, `sms_part_count`, `estimated_cost` (`numeric(12,3)` od 0005;

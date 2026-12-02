@@ -7,6 +7,7 @@ import (
 	"github.com/Marc3usz/DoYouSend/backend/internal/groups"
 	"github.com/Marc3usz/DoYouSend/backend/internal/messaging"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
+	"github.com/Marc3usz/DoYouSend/backend/internal/recipients"
 )
 
 // Delivery is one recipient on one channel (a deliveries row).
@@ -55,6 +56,14 @@ type Plan struct {
 // A body that does not render for someone fails only that person's deliveries; the
 // rest of the batch is planned as usual (CLAUDE.md rule 5).
 func NewPlan(subject, body string, list []groups.Resolved, targetChannels ...providers.Channel) Plan {
+	return NewPreferencePlan(subject, body, list, false, targetChannels...)
+}
+
+// NewPreferencePlan is NewPlan for a batch that may follow contact preferences.
+// With respectPreferences, a recipient with a preference gets their preferred
+// channel only (or the other one when it does not work) and targetChannels are
+// the backup route for everyone without a preference (recipients.TargetChannels).
+func NewPreferencePlan(subject, body string, list []groups.Resolved, respectPreferences bool, targetChannels ...providers.Channel) Plan {
 	targets := targetChannels
 	if len(targets) == 0 {
 		targets = []providers.Channel{providers.ChannelEmail, providers.ChannelSMS}
@@ -66,9 +75,29 @@ func NewPlan(subject, body string, list []groups.Resolved, targetChannels ...pro
 			continue
 		}
 		seen[r.Recipient.ID] = true
-		plan.Recipients = append(plan.Recipients, planRecipient(body, r, targets))
+		own := targets
+		if respectPreferences {
+			own = preferredTargets(r, targets)
+		}
+		plan.Recipients = append(plan.Recipients, planRecipient(body, r, own))
 	}
 	return plan
+}
+
+// preferredTargets returns the channels for r in a batch sent according to
+// preferences, with fallback as the backup route.
+func preferredTargets(r groups.Resolved, fallback []providers.Channel) []providers.Channel {
+	backup := make([]recipients.Channel, len(fallback))
+	for i, c := range fallback {
+		backup[i] = recipients.Channel(c)
+	}
+	chosen := recipients.TargetChannels(r.Recipient.ContactPreference,
+		r.CanReach(groups.ChannelEmail), r.CanReach(groups.ChannelSMS), backup, true)
+	out := make([]providers.Channel, len(chosen))
+	for i, c := range chosen {
+		out[i] = providers.Channel(c)
+	}
+	return out
 }
 
 func planRecipient(body string, r groups.Resolved, targets []providers.Channel) PlannedRecipient {
@@ -121,6 +150,18 @@ func planRecipient(body string, r groups.Resolved, targets []providers.Channel) 
 		pr.Deliveries = append(pr.Deliveries, d)
 	}
 	return pr
+}
+
+// hasChannel reports whether any recipient has a delivery on c.
+func (p Plan) hasChannel(c providers.Channel) bool {
+	for _, r := range p.Recipients {
+		for _, d := range r.Deliveries {
+			if d.Channel == c {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // limitSMSParts fails, before anything is sent, every SMS longer than maxParts

@@ -135,6 +135,9 @@ type Input struct {
 	// Classes replace the recipient's classes; nil keeps them unchanged on
 	// Update and means no class on Create.
 	Classes *[]string
+	// ContactPreference replaces the preferred channel; nil keeps it on Update
+	// and means no preference on Create. A pointer to "" clears it.
+	ContactPreference *ContactPreference
 }
 
 // normalize applies the same clean-up as a file import (recordToRecipient):
@@ -153,6 +156,9 @@ func (in Input) normalize() Recipient {
 	}
 	if in.Classes != nil {
 		r.Classes = NormalizeClasses(*in.Classes)
+	}
+	if in.ContactPreference != nil {
+		r.ContactPreference = ContactPreference(strings.TrimSpace(string(*in.ContactPreference)))
 	}
 	return r
 }
@@ -395,6 +401,9 @@ func (s *Service) Update(ctx context.Context, id string, in Input) (Recipient, e
 	if in.Classes == nil {
 		in.Classes = &current.Classes
 	}
+	if in.ContactPreference == nil {
+		in.ContactPreference = &current.ContactPreference
+	}
 	r, err := s.checkInput(ctx, id, in)
 	if err != nil {
 		return Recipient{}, err
@@ -448,6 +457,7 @@ func (s *Service) FixContact(ctx context.Context, id string, fix ContactFix) (Re
 		FirstName: current.FirstName, LastName: current.LastName,
 		Email: current.Email, Phone: current.Phone,
 		Type: current.Type, Classes: &current.Classes,
+		ContactPreference: &current.ContactPreference,
 	}
 	var fixed []Channel
 	if fix.Email != nil {

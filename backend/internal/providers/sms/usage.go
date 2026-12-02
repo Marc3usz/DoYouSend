@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
 )
 
 // UsageFilter specifies optional criteria for aggregating SMS usage.
@@ -155,8 +157,7 @@ func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (RawUsa
 		CROSS JOIN LATERAL (
 			SELECT
 				CASE WHEN mb.sms_part_count > 0 THEN mb.estimated_cost * 1000 / mb.sms_part_count ELSE 0 END AS price,
-				coalesce(d.provider_message_id LIKE 'dryrun-%' OR d.provider_message_id LIKE 'fake-%'
-					OR d.provider_message_id LIKE 'smsapi-test-%', false) AS simulated
+				` + providers.SimulatedSQL("d.provider_message_id") + ` AS simulated
 		) p
 		CROSS JOIN LATERAL (
 			SELECT p.price, p.simulated,

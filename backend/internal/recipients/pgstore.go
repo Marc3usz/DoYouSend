@@ -53,7 +53,7 @@ func NewPGStore(pool *pgxpool.Pool) *PGStore {
 // the statement, so writers set Recipient.Classes themselves.
 const recipientColumns = `id::text, first_name, last_name, coalesce(email, ''), coalesce(phone, ''), type::text,
 	coalesce((SELECT array_agg(c.class_name) FROM recipient_classes c WHERE c.recipient_id = recipients.id), '{}'),
-	created_at, updated_at`
+	coalesce(contact_preference, ''), created_at, updated_at`
 
 // FindContacts implements Store.
 func (s *PGStore) FindContacts(ctx context.Context, emails, phones []string) (ExistingContacts, error) {
@@ -106,9 +106,11 @@ func (s *PGStore) CreateRecipients(ctx context.Context, rs []Recipient) error {
 	phones := make([]*string, len(rs))
 	types := make([]string, len(rs))
 	classes := make([]string, len(rs))
+	prefs := make([]*string, len(rs))
 	for i, r := range rs {
 		first[i], last[i], types[i] = r.FirstName, r.LastName, string(r.Type)
 		emails[i], phones[i] = nullable(r.Email), nullable(r.Phone)
+		prefs[i] = nullable(string(r.ContactPreference))
 		classes[i] = strings.Join(r.Classes, ",")
 	}
 	// One statement is one transaction: all rows and their classes are stored
@@ -117,11 +119,11 @@ func (s *PGStore) CreateRecipients(ctx context.Context, rs []Recipient) error {
 	// refuse them anyway).
 	_, err := s.pool.Exec(ctx, `
 		WITH input AS (
-			SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::recipient_type[], $6::text[])
-				AS t(first_name, last_name, email, phone, type, classes)
+			SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::recipient_type[], $6::text[], $7::text[])
+				AS t(first_name, last_name, email, phone, type, classes, contact_preference)
 		), inserted AS (
-			INSERT INTO recipients (first_name, last_name, email, phone, type)
-			SELECT first_name, last_name, email, phone, type FROM input
+			INSERT INTO recipients (first_name, last_name, email, phone, type, contact_preference)
+			SELECT first_name, last_name, email, phone, type, contact_preference FROM input
 			RETURNING id, email, phone
 		)
 		INSERT INTO recipient_classes (recipient_id, class_name)
@@ -129,7 +131,7 @@ func (s *PGStore) CreateRecipients(ctx context.Context, rs []Recipient) error {
 		FROM inserted
 		JOIN input ON input.email IS NOT DISTINCT FROM inserted.email AND input.phone IS NOT DISTINCT FROM inserted.phone
 		CROSS JOIN LATERAL unnest(string_to_array(nullif(input.classes, ''), ',')) AS class_name`,
-		first, last, emails, phones, types, classes)
+		first, last, emails, phones, types, classes, prefs)
 	if err != nil {
 		return fmt.Errorf("insert %d recipients: %w", len(rs), contactError(err))
 	}
@@ -227,10 +229,10 @@ func (s *PGStore) CreateRecipient(ctx context.Context, r Recipient) (Recipient, 
 	var created Recipient
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			INSERT INTO recipients (first_name, last_name, email, phone, type)
-			VALUES ($1, $2, $3, $4, $5::recipient_type)
+			INSERT INTO recipients (first_name, last_name, email, phone, type, contact_preference)
+			VALUES ($1, $2, $3, $4, $5::recipient_type, $6)
 			RETURNING `+recipientColumns,
-			r.FirstName, r.LastName, nullable(r.Email), nullable(r.Phone), string(r.Type))
+			r.FirstName, r.LastName, nullable(r.Email), nullable(r.Phone), string(r.Type), nullable(string(r.ContactPreference)))
 		if err != nil {
 			return err
 		}
@@ -256,10 +258,12 @@ func (s *PGStore) UpdateRecipient(ctx context.Context, r Recipient) (Recipient, 
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			UPDATE recipients
-			SET first_name = $2, last_name = $3, email = $4, phone = $5, type = $6::recipient_type, updated_at = now()
+			SET first_name = $2, last_name = $3, email = $4, phone = $5, type = $6::recipient_type,
+			    contact_preference = $7, updated_at = now()
 			WHERE id = $1
 			RETURNING `+recipientColumns,
-			ids[0], r.FirstName, r.LastName, nullable(r.Email), nullable(r.Phone), string(r.Type))
+			ids[0], r.FirstName, r.LastName, nullable(r.Email), nullable(r.Phone), string(r.Type),
+			nullable(string(r.ContactPreference)))
 		if err != nil {
 			return err
 		}
@@ -332,9 +336,10 @@ func (s *PGStore) query(ctx context.Context, sql string, args ...any) ([]Recipie
 
 func scanRecipient(row pgx.CollectableRow) (Recipient, error) {
 	var r Recipient
-	var typ string
-	err := row.Scan(&r.ID, &r.FirstName, &r.LastName, &r.Email, &r.Phone, &typ, &r.Classes, &r.CreatedAt, &r.UpdatedAt)
+	var typ, pref string
+	err := row.Scan(&r.ID, &r.FirstName, &r.LastName, &r.Email, &r.Phone, &typ, &r.Classes, &pref, &r.CreatedAt, &r.UpdatedAt)
 	r.Type = Type(typ)
+	r.ContactPreference = ContactPreference(pref)
 	r.Classes = NormalizeClasses(r.Classes)
 	return r, err
 }

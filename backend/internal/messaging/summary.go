@@ -19,6 +19,9 @@ type RenderedMessage struct {
 	Body     string
 	HasEmail bool
 	HasPhone bool
+	// Targets, when set, are the channels meant for this recipient alone (a batch
+	// sent according to contact preferences); otherwise the batch's channels apply.
+	Targets []string
 }
 
 // Summary is what the sender sees before confirming a batch.
@@ -61,7 +64,11 @@ func Summarize(msgs []RenderedMessage, pricePerPartMilli int64, targetChannels .
 		if m.Body == "" {
 			return Summary{}, fmt.Errorf("summarize batch: recipient %d: %w", i, ErrEmptyBody)
 		}
-		s = addRecipient(s, m, targets)
+		own := targets
+		if len(m.Targets) > 0 {
+			own = m.Targets
+		}
+		s = addRecipient(s, m, own)
 	}
 	s.CostMilli = int64(s.TotalParts) * pricePerPartMilli
 	return s, nil

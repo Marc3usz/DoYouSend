@@ -51,6 +51,10 @@ type Batch struct {
 	Status               BatchStatus
 	// Channels are the channels the sender chose (ADR-0019): both, or one of them.
 	Channels []providers.Channel
+	// RespectPreferences is true for a batch sent according to the recipients'
+	// contact preferences; Channels are then the backup route for people
+	// without a preference.
+	RespectPreferences bool
 	// SMSParts is the number of SMS parts the batch was planned with; CostMilli their
 	// price in thousandths of a złoty (see messaging.ParsePrice).
 	SMSParts  int

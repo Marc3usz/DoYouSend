@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Marc3usz/DoYouSend/backend/internal/groups"
+	"github.com/Marc3usz/DoYouSend/backend/internal/recipients"
 )
 
 // SelectionResolver expands the sender's choice of groups and people into the final,
@@ -63,6 +64,14 @@ func (p *Previewer) WithSMSPartLimit(n int) *Previewer {
 // Estimate; an error means the selection is malformed (groups.ErrInvalidInput) or
 // resolving failed.
 func (p *Previewer) Preview(ctx context.Context, body string, sel groups.Selection, targetChannels ...string) (Estimate, error) {
+	return p.PreviewPreferences(ctx, body, sel, false, targetChannels...)
+}
+
+// PreviewPreferences is Preview for a batch that may follow the recipients'
+// contact preferences: with respectPreferences, everyone with a preference is
+// counted on their preferred channel (recipients.TargetChannels) and
+// targetChannels are the backup route for the others.
+func (p *Previewer) PreviewPreferences(ctx context.Context, body string, sel groups.Selection, respectPreferences bool, targetChannels ...string) (Estimate, error) {
 	est := Estimate{
 		SMSPartLimit:        p.smsPartLimit,
 		Template:            MeasureSMS(body),
@@ -88,7 +97,7 @@ func (p *Previewer) Preview(ctx context.Context, body string, sel groups.Selecti
 		return est, nil
 	}
 
-	msgs, failed, err := renderAll(body, res.Recipients)
+	msgs, failed, err := renderAll(body, res.Recipients, respectPreferences, targetChannels)
 	if err != nil {
 		return Estimate{}, fmt.Errorf("preview message: %w", err)
 	}
@@ -120,7 +129,11 @@ func (p *Previewer) Preview(ctx context.Context, body string, sel groups.Selecti
 
 // renderAll personalises body for each recipient. A recipient with an empty value for a
 // used placeholder is reported in failed and left out, never failing the others.
-func renderAll(body string, list []groups.Resolved) (msgs []RenderedMessage, failed []string, err error) {
+func renderAll(body string, list []groups.Resolved, respectPreferences bool, fallback []string) (msgs []RenderedMessage, failed []string, err error) {
+	fallbackChannels := make([]recipients.Channel, len(fallback))
+	for i, c := range fallback {
+		fallbackChannels[i] = recipients.Channel(c)
+	}
 	msgs = make([]RenderedMessage, 0, len(list))
 	for _, r := range list {
 		text, err := Render(body, RecipientFields(r.Recipient.FirstName, r.Recipient.LastName))
@@ -131,11 +144,17 @@ func renderAll(body string, list []groups.Resolved) (msgs []RenderedMessage, fai
 		if err != nil {
 			return nil, nil, fmt.Errorf("render for recipient %s: %w", r.Recipient.ID, err)
 		}
-		msgs = append(msgs, RenderedMessage{
+		m := RenderedMessage{
 			Body:     text,
 			HasEmail: r.CanReach(groups.ChannelEmail),
 			HasPhone: r.CanReach(groups.ChannelSMS),
-		})
+		}
+		if respectPreferences {
+			for _, c := range recipients.TargetChannels(r.Recipient.ContactPreference, m.HasEmail, m.HasPhone, fallbackChannels, true) {
+				m.Targets = append(m.Targets, string(c))
+			}
+		}
+		msgs = append(msgs, m)
 	}
 	return msgs, failed, nil
 }

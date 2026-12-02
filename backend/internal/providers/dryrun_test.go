@@ -92,3 +92,39 @@ func TestWrapDryRun_Validation(t *testing.T) {
 		t.Errorf("expected context.Canceled in chain, got: %v", err)
 	}
 }
+
+func TestSimulated(t *testing.T) {
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{"dryrun-email-00000000-0000-4000-8000-000000000001-ab12cd34", true},
+		{"fake-sms-7", true},
+		{"smsapi-test-1764230400000000000-0011223344556677", true},
+		{"fake-sender-1", false}, // a sender identity ID, never a message ID
+		{"14c5d75ce93.dfd.64b469.filter0001p3mdw1-13879-6070A8D4-1.0", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := Simulated(tt.id); got != tt.want {
+			t.Errorf("Simulated(%q) = %v, want %v", tt.id, got, tt.want)
+		}
+	}
+}
+
+func TestLikePrefixSQL(t *testing.T) {
+	tests := map[string]string{
+		"dryrun-": `'dryrun-%'`,
+		// A trailing backslash is doubled, so it cannot escape the final wildcard.
+		`50%_o'k\`: `'50\%\_o''k` + `\\` + `%'`,
+	}
+	for in, want := range tests {
+		if got := LikePrefixSQL(in); got != want {
+			t.Errorf("LikePrefixSQL(%q) = %s, want %s", in, got, want)
+		}
+	}
+	want := "coalesce(m LIKE 'dryrun-%' OR m LIKE 'fake-sms-%' OR m LIKE 'smsapi-test-%', false)"
+	if got := SimulatedSQL("m"); got != want {
+		t.Errorf("SimulatedSQL() = %s, want %s", got, want)
+	}
+}

@@ -81,10 +81,13 @@ type ObservablePlanDispatcher interface {
 
 // Draft is the message the sender confirms in the composer.
 type Draft struct {
-	Subject   string
-	Body      string
-	Channels  []providers.Channel
-	Selection groups.Selection
+	Subject  string
+	Body     string
+	Channels []providers.Channel
+	// RespectPreferences sends everyone with a contact preference on that
+	// channel; Channels are the backup route for the others.
+	RespectPreferences bool
+	Selection          groups.Selection
 	// CreatedBy is the ID of the signed-in user confirming the send.
 	CreatedBy     string
 	CreatedByName string
@@ -279,14 +282,19 @@ func (s *Service) record(ctx context.Context, d Draft) (Batch, bool, error) {
 
 	targets := normalizeChannels(d.Channels)
 	var sender EmailSender
-	if s.senders != nil && slices.Contains(targets, providers.ChannelEmail) {
+	plan := NewPreferencePlan(d.Subject, d.Body, res.Recipients, d.RespectPreferences, targets...)
+	// Following preferences, whether anyone gets an e-mail depends on who prefers
+	// what, so the sender is needed only when the plan holds an e-mail.
+	needsSender := slices.Contains(targets, providers.ChannelEmail)
+	if d.RespectPreferences {
+		needsSender = plan.hasChannel(providers.ChannelEmail)
+	}
+	if s.senders != nil && needsSender {
 		sender, err = s.senders.ResolveSender(ctx, d.CreatedBy, d.SenderID)
 		if err != nil {
 			return Batch{}, false, fmt.Errorf("send batch: %w", err)
 		}
 	}
-
-	plan := NewPlan(d.Subject, d.Body, res.Recipients, targets...)
 	plan.From, plan.ReplyTo = sender.From, sender.ReplyTo
 	plan.limitSMSParts(int(s.smsMaxParts.Load()))
 	parts := plan.smsParts()
@@ -302,6 +310,7 @@ func (s *Service) record(ctx context.Context, d Draft) (Batch, bool, error) {
 		ExcludedRecipientIDs: d.Selection.Normalize().ExcludedRecipientIDs,
 		Status:               BatchRunning,
 		Channels:             targets,
+		RespectPreferences:   d.RespectPreferences,
 		SMSParts:             parts,
 		CostMilli:            int64(parts) * s.pricePerPartMilli.Load(),
 		Plan:                 plan,
@@ -351,6 +360,9 @@ func requestHash(d Draft) (string, error) {
 	// their fingerprint.
 	if d.SenderID != "" {
 		fields = append(fields, d.SenderID)
+	}
+	if d.RespectPreferences {
+		fields = append(fields, "respect-preferences")
 	}
 	data, err := json.Marshal(fields)
 	if err != nil {
@@ -522,7 +534,8 @@ func normalizeChannels(in []providers.Channel) []providers.Channel {
 }
 
 func checkDraft(d Draft) error {
-	requiresSubject := len(d.Channels) == 0 || slices.Contains(d.Channels, providers.ChannelEmail)
+	requiresSubject := len(d.Channels) == 0 || d.RespectPreferences ||
+		slices.Contains(d.Channels, providers.ChannelEmail)
 	switch {
 	case requiresSubject && strings.TrimSpace(d.Subject) == "":
 		return ErrEmptySubject

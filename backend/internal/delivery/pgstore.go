@@ -40,13 +40,14 @@ func (s *PGStore) CreateBatch(ctx context.Context, b Batch) (Batch, error) {
 		err := tx.QueryRow(ctx, `
 			INSERT INTO message_batches (subject, body, status, created_by, confirmed_by,
 				selected_groups, selected_recipient_ids, excluded_recipient_ids, recipient_count, sms_part_count,
-				estimated_cost, confirmed_at, idempotency_key, request_hash, channels, from_email, from_name, reply_to)
+				estimated_cost, confirmed_at, idempotency_key, request_hash, channels, from_email, from_name, reply_to,
+				respect_preferences)
 			VALUES ($1, $2, $3::text::batch_status, $4, $4, $5, $6::uuid[], $7::uuid[], $8, $9, $10::bigint / 1000.0, now(),
-				nullif($11, '')::uuid, nullif($12, ''), $13::text[], nullif($14, ''), nullif($15, ''), nullif($16, ''))
+				nullif($11, '')::uuid, nullif($12, ''), $13::text[], nullif($14, ''), nullif($15, ''), nullif($16, ''), $17)
 			RETURNING id::text, created_at, (SELECT full_name FROM users WHERE id = created_by)`,
 			b.Subject, b.Body, string(b.Status), b.CreatedBy, groupsJSON, nonNil(b.RecipientIDs),
 			nonNil(b.ExcludedRecipientIDs), len(b.Plan.Recipients), b.SMSParts, b.CostMilli, b.IdempotencyKey, b.RequestHash,
-			channelNames(b.Channels), b.Plan.From.Email, b.Plan.From.Name, b.Plan.ReplyTo.Email,
+			channelNames(b.Channels), b.Plan.From.Email, b.Plan.From.Name, b.Plan.ReplyTo.Email, b.RespectPreferences,
 		).Scan(&b.ID, &b.CreatedAt, &b.CreatedByName)
 		if constraint, ok := database.UniqueViolation(err); ok && constraint == "message_batches_idempotency_key" {
 			return ErrDuplicateKey
@@ -201,8 +202,7 @@ func (s *PGStore) SaveOutcome(ctx context.Context, batchID string, plan Plan) er
 					batch_recipients br
 				WHERE br.batch_id = $1 AND br.recipient_id = o.recipient_id
 					AND d.batch_recipient_id = br.id AND d.channel = o.channel::channel
-					AND (d.status = o.status::channel_status
-						OR (d.status NOT IN ('delivered', 'failed') AND d.status < o.status::channel_status))`,
+					AND `+providers.SameOrForwardSQL("d.status", "o.status::channel_status"),
 				id, cols.keys, cols.channels, cols.statuses, cols.attempts, cols.messageIDs, cols.errors)
 			if err != nil {
 				return fmt.Errorf("update deliveries: %w", err)
@@ -212,12 +212,13 @@ func (s *PGStore) SaveOutcome(ctx context.Context, batchID string, plan Plan) er
 		if err != nil {
 			return err
 		}
+		status := merged.Status()
 		_, err = tx.Exec(ctx, `
 			UPDATE message_batches
 			SET status = $2::text::batch_status,
-				finished_at = CASE WHEN $2 <> 'running' THEN coalesce(finished_at, now()) ELSE finished_at END
+				finished_at = CASE WHEN $3 THEN coalesce(finished_at, now()) ELSE finished_at END
 			WHERE id = $1`,
-			id, string(merged.Status()))
+			id, string(status), status.Finished())
 		if err != nil {
 			return fmt.Errorf("update batch status: %w", err)
 		}
@@ -253,8 +254,7 @@ func (s *PGStore) SaveDelivery(ctx context.Context, batchID string, recipientID 
 			FROM batch_recipients br
 			WHERE br.batch_id = $1 AND br.recipient_id = $2
 				AND d.batch_recipient_id = br.id AND d.channel = $3::channel
-				AND (d.status = $4::channel_status
-					OR (d.status NOT IN ('delivered', 'failed') AND d.status < $4::channel_status))`,
+				AND `+providers.SameOrForwardSQL("d.status", "$4::channel_status"),
 			id, recID, string(d.Channel), string(d.Status), d.Attempts, d.ProviderMessageID, d.Error)
 		if err != nil {
 			return fmt.Errorf("update delivery: %w", err)
@@ -313,12 +313,12 @@ func readBatch(ctx context.Context, tx pgx.Tx, id string) (Batch, error) {
 			b.selected_recipient_ids::text[], coalesce(b.excluded_recipient_ids::text[], '{}'::text[]), b.status::text, b.sms_part_count,
 			(b.estimated_cost * 1000)::bigint, b.created_at, b.finished_at,
 			coalesce(b.idempotency_key::text, ''), coalesce(b.request_hash, ''),
-			b.channels, b.retry_count, b.last_retry_at
+			b.channels, b.retry_count, b.last_retry_at, b.respect_preferences
 		FROM message_batches b JOIN users u ON u.id = b.created_by
 		WHERE b.id = $1`, id,
 	).Scan(&b.ID, &b.Subject, &b.Body, &b.CreatedBy, &b.CreatedByName, &groupsJSON, &b.RecipientIDs, &b.ExcludedRecipientIDs,
 		&status, &b.SMSParts, &b.CostMilli, &b.CreatedAt, &finishedAt, &b.IdempotencyKey, &b.RequestHash,
-		&channels, &b.RetryCount, &retry)
+		&channels, &b.RetryCount, &retry, &b.RespectPreferences)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Batch{}, ErrBatchNotFound
 	}
@@ -402,7 +402,8 @@ func (s *PGStore) ListBatches(ctx context.Context, f BatchFilter) ([]Batch, int,
 		SELECT b.id::text, b.subject, b.created_by::text, u.full_name, b.selected_groups,
 			b.status::text, b.sms_part_count, (b.estimated_cost * 1000)::bigint,
 			b.created_at, b.finished_at, c.recipients, c.partial, c.failed,
-			b.channels, coalesce(b.from_email, ''), coalesce(b.from_name, ''), b.retry_count, b.last_retry_at
+			b.channels, coalesce(b.from_email, ''), coalesce(b.from_name, ''), b.retry_count, b.last_retry_at,
+			b.respect_preferences
 		FROM message_batches b
 		JOIN users u ON u.id = b.created_by
 		CROSS JOIN LATERAL (
@@ -436,7 +437,7 @@ func (s *PGStore) ListBatches(ctx context.Context, f BatchFilter) ([]Batch, int,
 		if err := rows.Scan(&b.ID, &b.Subject, &b.CreatedBy, &b.CreatedByName, &groupsJSON,
 			&status, &b.SMSParts, &b.CostMilli, &b.CreatedAt, &finishedAt,
 			&b.Counts.Recipients, &b.Counts.Partial, &b.Counts.Failed,
-			&channels, &b.Plan.From.Email, &b.Plan.From.Name, &b.RetryCount, &retry); err != nil {
+			&channels, &b.Plan.From.Email, &b.Plan.From.Name, &b.RetryCount, &retry, &b.RespectPreferences); err != nil {
 			return nil, 0, fmt.Errorf("scan batch: %w", err)
 		}
 		if err := json.Unmarshal(groupsJSON, &b.Groups); err != nil {
@@ -475,8 +476,8 @@ func (s *PGStore) ResetFailedDeliveries(ctx context.Context, batchID string, inc
 		if err != nil {
 			return fmt.Errorf("lock batch: %w", err)
 		}
-		if currentStatus == string(BatchRunning) {
-			return ErrBatchRunning
+		if err := canRetry(BatchStatus(currentStatus)); err != nil {
+			return err
 		}
 
 		// Error and attempts stay for the history; a success clears the error. The
@@ -488,17 +489,14 @@ func (s *PGStore) ResetFailedDeliveries(ctx context.Context, batchID string, inc
 			SET status = 'pending', updated_at = now(), provider_message_id = NULL,
 				billed_parts_before_retry = d.billed_parts_before_retry +
 					CASE WHEN d.provider_message_id IS NOT NULL
-						AND d.provider_message_id NOT LIKE 'dryrun-%'
-						AND d.provider_message_id NOT LIKE 'fake-%'
-						AND d.provider_message_id NOT LIKE 'smsapi-test-%'
+						AND NOT `+providers.SimulatedSQL("d.provider_message_id")+`
 					THEN d.parts ELSE 0 END
 			FROM batch_recipients br
 			WHERE br.batch_id = $1
 				AND d.batch_recipient_id = br.id
 				AND d.status = 'failed'
-				AND coalesce(d.error, '') NOT LIKE $2 || '%'
-				AND ($3 OR coalesce(d.error, '') NOT LIKE 'unclassified%')
-			RETURNING br.id, d.channel::text`, id, reasonRender, includeUncertain)
+				AND `+retriesSQL("d.error", "$2")+`
+			RETURNING br.id, d.channel::text`, id, includeUncertain)
 		if err != nil {
 			return fmt.Errorf("reset deliveries: %w", err)
 		}

@@ -386,3 +386,53 @@ func TestPGStoreRejectsMalformedClass(t *testing.T) {
 		t.Errorf("recipient stored despite the refused class: %v (want rollback)", names(left))
 	}
 }
+
+// contact_preference is nullable: no preference is stored as NULL and read back as "".
+func TestPGStoreContactPreference(t *testing.T) {
+	s := newPGStore(t)
+	ctx := context.Background()
+
+	created, err := s.CreateRecipient(ctx, Recipient{FirstName: "Iga", LastName: "Malinowska", Email: "iga.malinowska@example.test", Phone: "+48500100130", Type: TypeParent, ContactPreference: ChannelEmail})
+	if err != nil || created.ContactPreference != ChannelEmail {
+		t.Fatalf("CreateRecipient(prefers e-mail) = %+v, %v", created, err)
+	}
+
+	created.ContactPreference = ChannelSMS
+	updated, err := s.UpdateRecipient(ctx, created)
+	if err != nil || updated.ContactPreference != ChannelSMS {
+		t.Fatalf("UpdateRecipient(prefers sms) = %+v, %v", updated, err)
+	}
+
+	updated.ContactPreference = NoPreference
+	cleared, err := s.UpdateRecipient(ctx, updated)
+	if err != nil || cleared.ContactPreference != NoPreference {
+		t.Fatalf("UpdateRecipient(no preference) = %+v, %v", cleared, err)
+	}
+	var isNull bool
+	if err := s.pool.QueryRow(ctx, `SELECT contact_preference IS NULL FROM recipients WHERE id = $1`, cleared.ID).Scan(&isNull); err != nil || !isNull {
+		t.Errorf("stored preference IS NULL = %v, %v; want NULL for no preference", isNull, err)
+	}
+
+	bulk := []Recipient{
+		{FirstName: "Olek", LastName: "Malinowski", Phone: "+48500100131", Type: TypeStudent, ContactPreference: ChannelSMS},
+		{FirstName: "Ola", LastName: "Malinowska", Email: "ola.malinowska@example.test", Type: TypeStudent},
+	}
+	if err := s.CreateRecipients(ctx, bulk); err != nil {
+		t.Fatalf("CreateRecipients() error = %v", err)
+	}
+	students, err := s.RecipientsByType(ctx, TypeStudent)
+	if err != nil {
+		t.Fatalf("RecipientsByType() error = %v", err)
+	}
+	got := map[string]ContactPreference{}
+	for _, r := range students {
+		got[r.FirstName] = r.ContactPreference
+	}
+	if got["Olek"] != ChannelSMS || got["Ola"] != NoPreference {
+		t.Errorf("bulk preferences = %v, want Olek=sms, Ola=none", got)
+	}
+
+	if _, err := s.pool.Exec(ctx, `UPDATE recipients SET contact_preference = 'fax' WHERE id = $1`, cleared.ID); err == nil {
+		t.Error("contact_preference = 'fax' accepted, want the CHECK constraint to reject it")
+	}
+}

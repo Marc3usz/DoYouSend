@@ -112,10 +112,7 @@ func (d *Dispatcher) DispatchWithObserver(ctx context.Context, plan Plan, obs Ob
 			ch := r.Deliveries[j].Channel
 			if pauseUntil, paused := channelPause[ch]; paused {
 				if wait := time.Until(pauseUntil); wait > 0 {
-					if wait > d.policy.MaxRetryAfter {
-						wait = d.policy.MaxRetryAfter
-					}
-					if err := d.sleep(ctx, wait); err != nil {
+					if err := d.sleep(ctx, d.policy.clamp(wait)); err != nil {
 						return out, fmt.Errorf("dispatch batch: %w", err)
 					}
 				}
@@ -135,9 +132,6 @@ func (d *Dispatcher) DispatchWithObserver(ctx context.Context, plan Plan, obs Ob
 			}
 			r.Deliveries[j], pauseDur = d.sendWithPause(ctx, msg, r.Deliveries[j])
 			if pauseDur > 0 {
-				if pauseDur > d.policy.MaxRetryAfter {
-					pauseDur = d.policy.MaxRetryAfter
-				}
 				if channelPause == nil {
 					channelPause = make(map[providers.Channel]time.Time)
 				}
@@ -198,35 +192,21 @@ func (d *Dispatcher) sendWithPause(ctx context.Context, msg providers.Message, d
 			del.Error = describe(err)
 			return del, 0
 		}
-		retryAfter, hasRetryAfter := providers.RetryAfter(err)
-		if hasRetryAfter && retryAfter > d.policy.MaxRetryAfter {
+		next := d.policy.afterError(err, tries)
+		switch next.step {
+		case stepFailRetryAfterTooLong:
+			retryAfter, _ := providers.RetryAfter(err)
 			d.logger.Warn("delivery rate-limited with retry-after exceeding maximum backoff; failing for manual retry",
 				"recipient_id", recipientID, "channel", del.Channel,
 				"retry_after", retryAfter, "max_retry_after", d.policy.MaxRetryAfter)
 			return failed(del, err), 0
-		}
-		if !providers.IsTransient(err) || tries >= d.policy.MaxAttempts {
+		case stepFail:
 			d.logger.Warn("delivery failed",
 				"recipient_id", recipientID, "channel", del.Channel,
 				"attempts", del.Attempts, "reason", describe(err))
-			if hasRetryAfter {
-				pause := retryAfter
-				if pause > d.policy.MaxRetryAfter {
-					pause = d.policy.MaxRetryAfter
-				}
-				return failed(del, err), pause
-			}
-			return failed(del, err), 0
+			return failed(del, err), next.wait
 		}
-
-		backoff := d.policy.backoff(tries)
-		if hasRetryAfter && retryAfter > backoff {
-			backoff = retryAfter
-		}
-		if backoff > d.policy.MaxRetryAfter {
-			backoff = d.policy.MaxRetryAfter
-		}
-		if err := d.sleep(ctx, backoff); err != nil {
+		if err := d.sleep(ctx, next.wait); err != nil {
 			// The last try failed for sure; nothing is in flight, so it may be sent again.
 			del.Error = describe(err)
 			return del, 0
@@ -254,7 +234,7 @@ var knownCauses = []error{
 // describe turns a send error into the short reason stored in Delivery.Error. The raw
 // text is not kept, because a gateway reply may quote the address or the number.
 func describe(err error) string {
-	kind := "unclassified"
+	kind := reasonUncertain
 	switch {
 	case providers.IsPermanent(err):
 		kind = "permanent"
@@ -293,19 +273,39 @@ const (
 const (
 	reasonRender      = "render body"
 	reasonTooLong     = "sms over the part limit"
-	reasonInterrupted = "unclassified: interrupted while sending (API restart)"
+	reasonInterrupted = reasonUncertain + ": interrupted while sending (API restart)"
 )
 
+// reasonUncertain starts every reason whose outcome is unknown (describe).
+const reasonUncertain = "unclassified"
+
+// neverRetried start the reasons a retry cannot fix.
+var neverRetried = []string{reasonRender, reasonTooLong}
+
 // RetryClassOf classifies a failed delivery by its stored reason (see describe).
+// PGStore.ResetFailedDeliveries applies the same rule in SQL (retriesSQL).
 func RetryClassOf(reason string) RetryClass {
-	switch {
-	case strings.HasPrefix(reason, reasonRender), strings.HasPrefix(reason, reasonTooLong):
-		return RetryNever
-	case strings.HasPrefix(reason, "unclassified"):
-		return RetryUncertain
-	default:
-		return RetrySafe
+	for _, p := range neverRetried {
+		if strings.HasPrefix(reason, p) {
+			return RetryNever
+		}
 	}
+	if strings.HasPrefix(reason, reasonUncertain) {
+		return RetryUncertain
+	}
+	return RetrySafe
+}
+
+// retriesSQL is retries as an SQL condition: errorExpr is the stored reason
+// (text, may be NULL) and includeUncertain an SQL boolean expression.
+func retriesSQL(errorExpr, includeUncertain string) string {
+	reason := "coalesce(" + errorExpr + ", '')"
+	parts := make([]string, 0, len(neverRetried)+1)
+	for _, p := range neverRetried {
+		parts = append(parts, reason+" NOT LIKE "+providers.LikePrefixSQL(p))
+	}
+	parts = append(parts, "("+includeUncertain+" OR "+reason+" NOT LIKE "+providers.LikePrefixSQL(reasonUncertain)+")")
+	return "(" + strings.Join(parts, " AND ") + ")"
 }
 
 // IsRetryableError reports whether a plain retry sends a failed delivery with this

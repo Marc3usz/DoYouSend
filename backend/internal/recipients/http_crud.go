@@ -2,6 +2,7 @@ package recipients
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -203,14 +204,35 @@ func (h *Handler) decodeInput(w http.ResponseWriter, r *http.Request) (Input, bo
 		httpx.Error(w, http.StatusBadRequest, httpx.ErrorBody{Code: "invalid_request", Message: "expected a JSON RecipientInput"})
 		return Input{}, false
 	}
-	return Input{
+	in := Input{
 		FirstName: body.FirstName,
 		LastName:  body.LastName,
 		Email:     deref(body.Email),
 		Phone:     deref(body.Phone),
 		Type:      body.Type,
 		Classes:   body.Classes,
-	}, true
+	}
+	if body.ContactPreference.Set {
+		pref := ContactPreference(body.ContactPreference.Value)
+		in.ContactPreference = &pref
+	}
+	return in, true
+}
+
+// optionalString tells an omitted JSON field (Set false) from null or a value.
+type optionalString struct {
+	Set   bool
+	Value string
+}
+
+// UnmarshalJSON implements json.Unmarshaler; null leaves Value empty.
+func (o *optionalString) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if string(b) == "null" {
+		o.Value = ""
+		return nil
+	}
+	return json.Unmarshal(b, &o.Value)
 }
 
 func (h *Handler) stats(w http.ResponseWriter, r *http.Request) {
@@ -303,17 +325,19 @@ type (
 	// RecipientJSON is the Recipient schema. Package groups returns it too
 	// (group members, resolved recipients), so both stay one shape.
 	RecipientJSON struct {
-		ID        string      `json:"id"`
-		FirstName string      `json:"firstName"`
-		LastName  string      `json:"lastName"`
-		Email     *string     `json:"email"`
-		Phone     *string     `json:"phone"`
-		Type      Type        `json:"type"`
-		Classes   []string    `json:"classes"`
-		GroupIDs  *[]string   `json:"groupIds,omitempty"`
-		Issues    []issueJSON `json:"issues"`
-		CreatedAt time.Time   `json:"createdAt"`
-		UpdatedAt time.Time   `json:"updatedAt"`
+		ID        string   `json:"id"`
+		FirstName string   `json:"firstName"`
+		LastName  string   `json:"lastName"`
+		Email     *string  `json:"email"`
+		Phone     *string  `json:"phone"`
+		Type      Type     `json:"type"`
+		Classes   []string `json:"classes"`
+		// ContactPreference is "email", "sms" or null (no preference).
+		ContactPreference *string     `json:"contactPreference"`
+		GroupIDs          *[]string   `json:"groupIds,omitempty"`
+		Issues            []issueJSON `json:"issues"`
+		CreatedAt         time.Time   `json:"createdAt"`
+		UpdatedAt         time.Time   `json:"updatedAt"`
 	}
 	issueJSON struct {
 		Channel Channel     `json:"channel"`
@@ -352,6 +376,8 @@ type (
 		Type      Type    `json:"type"`
 		// Classes is a pointer so that an omitted field keeps the classes on PUT.
 		Classes *[]string `json:"classes"`
+		// ContactPreference: omitted keeps it on PUT, null or "" clears it.
+		ContactPreference optionalString `json:"contactPreference"`
 	}
 )
 
@@ -363,17 +389,18 @@ func NewRecipientJSON(r Recipient) RecipientJSON {
 func toRecipientJSON(r Recipient, groupIDs *[]string) RecipientJSON {
 	issues := r.ContactIssues()
 	out := RecipientJSON{
-		ID:        r.ID,
-		FirstName: r.FirstName,
-		LastName:  r.LastName,
-		Email:     nullable(r.Email),
-		Phone:     nullable(r.Phone),
-		Type:      r.Type,
-		Classes:   nonNil(r.Classes),
-		GroupIDs:  groupIDs,
-		Issues:    make([]issueJSON, len(issues)),
-		CreatedAt: r.CreatedAt,
-		UpdatedAt: r.UpdatedAt,
+		ID:                r.ID,
+		FirstName:         r.FirstName,
+		LastName:          r.LastName,
+		Email:             nullable(r.Email),
+		Phone:             nullable(r.Phone),
+		Type:              r.Type,
+		Classes:           nonNil(r.Classes),
+		ContactPreference: nullable(string(r.ContactPreference)),
+		GroupIDs:          groupIDs,
+		Issues:            make([]issueJSON, len(issues)),
+		CreatedAt:         r.CreatedAt,
+		UpdatedAt:         r.UpdatedAt,
 	}
 	for i, is := range issues {
 		out.Issues[i] = issueJSON(is)

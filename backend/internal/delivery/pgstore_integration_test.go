@@ -925,3 +925,74 @@ func TestPGStoreResetRefreshesBothChannels(t *testing.T) {
 		t.Errorf("billed_parts_before_retry = %d, want %d", billed, want)
 	}
 }
+
+// A batch sent by contact preference keeps that mode in the details and in the list.
+func TestPGStoreRespectPreferences(t *testing.T) {
+	store, _ := newPGStore(t)
+	ctx := context.Background()
+
+	plain, err := store.CreateBatch(ctx, testBatch())
+	if err != nil {
+		t.Fatalf("CreateBatch(plain) error = %v", err)
+	}
+	b := testBatch()
+	b.RespectPreferences = true
+	byPref, err := store.CreateBatch(ctx, b)
+	if err != nil {
+		t.Fatalf("CreateBatch(respect) error = %v", err)
+	}
+
+	for id, want := range map[string]bool{plain.ID: false, byPref.ID: true} {
+		got, err := store.Batch(ctx, id)
+		if err != nil || got.RespectPreferences != want {
+			t.Errorf("Batch(%s).RespectPreferences = %v, %v; want %v", id, got.RespectPreferences, err, want)
+		}
+	}
+	list, _, err := store.ListBatches(ctx, BatchFilter{Limit: 10})
+	if err != nil || len(list) != 2 {
+		t.Fatalf("ListBatches() = %d items, %v", len(list), err)
+	}
+	for _, s := range list {
+		if s.RespectPreferences != (s.ID == byPref.ID) {
+			t.Errorf("ListBatches() %s RespectPreferences = %v", s.ID, s.RespectPreferences)
+		}
+	}
+}
+
+// Failures a retry cannot fix stay failed in both stores: the SQL in
+// PGStore.ResetFailedDeliveries reads the same rule as RetryClassOf.
+func TestResetSkipsFailuresARetryCannotFix(t *testing.T) {
+	pg, _ := newPGStore(t)
+	stores := map[string]Store{"pg": pg, "mem": NewMemStore()}
+	for name, store := range stores {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			b := testBatch()
+			b.Plan = NewPlan("Zebranie", "Czesc {{imie}}", []groups.Resolved{
+				resolved(pgBoth, "Anna", "anna@example.test", "+48500100101"),
+			})
+			created, err := store.CreateBatch(ctx, b)
+			if err != nil {
+				t.Fatalf("CreateBatch() error = %v", err)
+			}
+			failed := created.Plan.clone()
+			for j, d := range failed.Recipients[0].Deliveries {
+				d.Status = StatusFailed
+				if d.Channel == providers.ChannelSMS {
+					d.Error = reasonTooLong + ": 7 parts, at most 6 allowed"
+				} else {
+					d.Error = reasonRender + ": missing first name"
+				}
+				failed.Recipients[0].Deliveries[j] = d
+			}
+			if err := store.SaveOutcome(ctx, created.ID, failed); err != nil {
+				t.Fatalf("SaveOutcome() error = %v", err)
+			}
+			for _, uncertain := range []bool{false, true} {
+				if _, err := store.ResetFailedDeliveries(ctx, created.ID, uncertain); !errors.Is(err, ErrNoFailedDeliveries) {
+					t.Errorf("ResetFailedDeliveries(uncertain=%v) error = %v, want ErrNoFailedDeliveries", uncertain, err)
+				}
+			}
+		})
+	}
+}

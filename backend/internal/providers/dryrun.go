@@ -9,6 +9,54 @@ import (
 	"strings"
 )
 
+// DryRunIDPrefix starts the message ID of every message DRY_RUN held back.
+const DryRunIDPrefix = "dryrun-"
+
+// FakeSMSIDPrefix starts the IDs of the fake SMS gateway (sms.Fake), which
+// records messages without sending them.
+const FakeSMSIDPrefix = "fake-sms-"
+
+// SMSAPITestIDPrefix starts the IDs SMSAPI's test mode returns: the gateway
+// checks the message and bills nothing, and nobody gets a text.
+const SMSAPITestIDPrefix = "smsapi-test-"
+
+// simulatedIDPrefixes start the message ID of every message that never left
+// for a real person. Go (Simulated) and SQL (SimulatedSQL) read this one list.
+var simulatedIDPrefixes = []string{DryRunIDPrefix, FakeSMSIDPrefix, SMSAPITestIDPrefix}
+
+// Simulated reports whether a provider message ID belongs to a message that
+// never left the server: held back by DRY_RUN, taken by the fake SMS gateway
+// or by SMSAPI's test mode. The history marks such messages, so "sent" is not
+// mistaken for a message that reached someone, and the SMS cost statistics do
+// not bill them.
+func Simulated(providerMessageID string) bool {
+	for _, p := range simulatedIDPrefixes {
+		if strings.HasPrefix(providerMessageID, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// SimulatedSQL is Simulated as an SQL condition on the text expression
+// column; NULL (no message ID yet) counts as not simulated.
+func SimulatedSQL(column string) string {
+	parts := make([]string, len(simulatedIDPrefixes))
+	for i, p := range simulatedIDPrefixes {
+		parts[i] = column + " LIKE " + LikePrefixSQL(p)
+	}
+	return "coalesce(" + strings.Join(parts, " OR ") + ", false)"
+}
+
+// LikePrefixSQL is the SQL string literal of a LIKE pattern matching every
+// text that starts with prefix: the LIKE wildcards and the escape character
+// in prefix match only themselves, and a quote cannot end the literal.
+// Postgres escapes LIKE patterns with a backslash by default.
+func LikePrefixSQL(prefix string) string {
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`, `'`, `''`).Replace(prefix)
+	return "'" + escaped + "%'"
+}
+
 // dryRunProvider wraps an existing Provider and intercepts Send calls,
 // preventing outbound network transmissions while returning a simulated success.
 type dryRunProvider struct {
@@ -48,7 +96,7 @@ func (d *dryRunProvider) Send(ctx context.Context, msg Message) (Result, error) 
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return Result{}, TransientError(fmt.Errorf("send %s to recipient %s: message id: %w", d.inner.Channel(), msg.RecipientID, err))
 	}
-	id := fmt.Sprintf("dryrun-%s-%s-%s", d.inner.Channel(), msg.RecipientID, hex.EncodeToString(suffix[:]))
+	id := fmt.Sprintf("%s%s-%s-%s", DryRunIDPrefix, d.inner.Channel(), msg.RecipientID, hex.EncodeToString(suffix[:]))
 
 	d.logger.Info("dry run: message suppressed",
 		"channel", d.inner.Channel(),

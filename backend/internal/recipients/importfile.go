@@ -240,16 +240,30 @@ var columnAliases = map[string]string{
 	"phone": "phone", "telefon": "phone", "numer telefonu": "phone", "nr telefonu": "phone",
 	"type": "type", "typ": "type",
 	"classes": "classes", "class": "classes", "klasa": "classes", "klasy": "classes",
+	"contact_preference": "contact_preference", "preference": "contact_preference",
+	"preferencja": "contact_preference", "preferowany kanal": "contact_preference",
+	"preferowany kanał": "contact_preference", "preferowany kontakt": "contact_preference",
 }
 
-// requiredColumns must all be in the header. The classes column (ADR-0009) is
-// optional, so files made before it existed still import.
+// requiredColumns must all be in the header. The classes column (ADR-0009) and
+// the contact preference column are optional, so files made before them still
+// import; without a preference column everyone imports with no preference.
 var requiredColumns = []string{"first_name", "last_name", "email", "phone", "type"}
 
 // typeAliases maps accepted values of the type column (case-insensitive).
 var typeAliases = map[string]Type{
 	"parent": TypeParent, "rodzic": TypeParent,
 	"student": TypeStudent, "uczen": TypeStudent, "uczeń": TypeStudent,
+}
+
+// preferenceAliases maps accepted values of the contact preference column
+// (case-insensitive). A blank cell means no preference. Any other value is left
+// as typed and rejected by Validate, so the report names the row.
+var preferenceAliases = map[string]ContactPreference{
+	"email": ChannelEmail, "e-mail": ChannelEmail, "mail": ChannelEmail,
+	"sms": ChannelSMS, "telefon": ChannelSMS, "tel": ChannelSMS,
+	"brak": NoPreference, "-": NoPreference, "obojętnie": NoPreference, "obojetnie": NoPreference,
+	"bez preferencji": NoPreference, "none": NoPreference,
 }
 
 // mapColumns returns the index of each canonical column in the header.
@@ -322,13 +336,18 @@ func recordToRecipient(record []string, cols map[string]int) Recipient {
 	if phone != "" {
 		phone = NormalizePhone(phone)
 	}
+	pref := ContactPreference(field("contact_preference"))
+	if p, ok := preferenceAliases[strings.Join(strings.Fields(strings.ToLower(string(pref))), " ")]; ok {
+		pref = p
+	}
 	return Recipient{
-		FirstName: field("first_name"),
-		LastName:  field("last_name"),
-		Email:     field("email"),
-		Phone:     phone,
-		Type:      typ,
-		Classes:   ParseClassList(field("classes")),
+		FirstName:         field("first_name"),
+		LastName:          field("last_name"),
+		Email:             field("email"),
+		Phone:             phone,
+		Type:              typ,
+		Classes:           ParseClassList(field("classes")),
+		ContactPreference: pref,
 	}
 }
 

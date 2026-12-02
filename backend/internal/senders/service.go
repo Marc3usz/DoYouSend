@@ -214,10 +214,7 @@ func (s *Service) AddDomain(ctx context.Context, actorID, domain string) (Domain
 	if err != nil {
 		return Domain{}, fmt.Errorf("authenticate domain: %w", err)
 	}
-	status := DomainPending
-	if pd.Valid {
-		status = DomainValid
-	}
+	status := domainStatusFromCheck(pd.Valid, false)
 	now := s.opts.Now()
 	d, err := s.store.CreateDomain(ctx, Domain{
 		Domain: domain, Provider: cfg.Provider, ProviderID: pd.ID, Status: status,
@@ -242,24 +239,19 @@ func (s *Service) CheckDomain(ctx context.Context, id string) (Domain, error) {
 		return Domain{}, fmt.Errorf("load sender domain: %w", err)
 	}
 	if d.Provider != s.opts.Config().Provider {
-		return s.store.SaveDomainCheck(ctx, d.ID, DomainMissing, d.Records, s.opts.Now())
+		return s.store.SaveDomainCheck(ctx, d.ID, domainStatusFromCheck(false, true), d.Records, s.opts.Now())
 	}
 	pd, err := s.opts.API().ValidateDomain(ctx, d.ProviderID)
-	switch {
-	case errors.Is(err, ErrDomainGone):
-		return s.store.SaveDomainCheck(ctx, d.ID, DomainMissing, d.Records, s.opts.Now())
-	case err != nil:
+	gone := errors.Is(err, ErrDomainGone)
+	if err != nil && !gone {
 		return Domain{}, fmt.Errorf("validate domain: %w", err)
 	}
-	status := DomainPending
-	if pd.Valid {
-		status = DomainValid
-	}
+	// A gone domain keeps its records for the page; so does an answer without any.
 	records := pd.Records
-	if len(records) == 0 {
+	if gone || len(records) == 0 {
 		records = d.Records
 	}
-	return s.store.SaveDomainCheck(ctx, d.ID, status, records, s.opts.Now())
+	return s.store.SaveDomainCheck(ctx, d.ID, domainStatusFromCheck(pd.Valid, gone), records, s.opts.Now())
 }
 
 // RemoveDomain deletes the domain at the operator (when it is ours and still
