@@ -35,9 +35,9 @@ export const settingLabels: Record<string, Label> = {
 	},
 	email_sender_default: {
 		label: 'Domyślny nadawca e-maili',
-		hint: 'own = własny adres wysyłającego, gdy operator go przyjmie (np. po uwierzytelnieniu domeny szkoły); shared = zawsze wspólny adres powyżej.'
+		hint: 'Własny adres działa, gdy operator go przyjmie (np. po uwierzytelnieniu domeny szkoły). Wspólny adres szkoły to zawsze nadawca powyżej.'
 	},
-	smtp_host: { label: 'Serwer SMTP (Mailpit)' },
+	smtp_host: { label: 'Serwer SMTP', hint: 'W Dockerze: mailpit, przy make dev-api: localhost.' },
 	smtp_port: { label: 'Port SMTP' },
 	smtp_username: { label: 'Login SMTP' },
 	smtp_password: { label: 'Hasło SMTP' },
@@ -49,7 +49,10 @@ export const settingLabels: Record<string, Label> = {
 		label: 'Sandbox SendGrid',
 		hint: 'SendGrid sprawdza wiadomość, ale jej nie doręcza.'
 	},
-	sendgrid_region: { label: 'Region danych SendGrid', hint: 'eu = serwery w UE (zalecane).' },
+	sendgrid_region: {
+		label: 'Region danych SendGrid',
+		hint: 'Unia Europejska jest zalecana; musi się zgadzać z regionem konta SendGrid.'
+	},
 	sendgrid_webhook_public_key: {
 		label: 'Klucz publiczny webhooka zdarzeń SendGrid',
 		hint: 'Z ustawień Event Webhook (Signed Event Webhook). Pusty = statusy doręczeń wyłączone.'
@@ -104,6 +107,121 @@ export const settingLabels: Record<string, Label> = {
 	}
 };
 
+/** Polish names of the choices of enum settings; unknown values show as they are. */
+export const optionLabels: Record<string, Record<string, string>> = {
+	email_provider: { mailpit: 'Mailpit', sendgrid: 'SendGrid' },
+	sms_provider: { fake: 'Testowa bramka', smsapi: 'SMSAPI' },
+	sendgrid_region: { global: 'Globalny', eu: 'Unia Europejska' },
+	email_sender_default: { own: 'Własny adres wysyłającego', shared: 'Wspólny adres szkoły' }
+};
+
+export function optionLabel(key: string, option: string): string {
+	return optionLabels[key]?.[option] ?? option;
+}
+
+/** One line under each provider choice, so the difference is clear without the docs. */
+export const providerDescriptions: Record<string, string> = {
+	mailpit: 'Lokalna skrzynka testowa (http://localhost:8025). Nic nie trafia do odbiorców.',
+	sendgrid:
+		'Prawdziwa wysyłka e-maili przez SendGrid. Wymaga klucza API i zweryfikowanego nadawcy.',
+	fake: 'SMS-y są tylko zapisywane w historii. Nic nie trafia na telefony.',
+	smsapi: 'Prawdziwa wysyłka przez bramkę SMSAPI. Wymaga tokenu API i nazwy nadawcy.'
+};
+
+/**
+ * Which settings the page shows where. The provider fields depend on the
+ * chosen provider: SMTP is only for Mailpit, the API key only for SendGrid.
+ * A field that is not shown is not sent, so saving leaves it as it was.
+ * Settings missing here (added to the backend later) show under "Pozostałe".
+ */
+export const layout = {
+	email: {
+		common: ['email_from', 'email_reply_to', 'email_sender_default'],
+		byProvider: {
+			mailpit: ['smtp_host', 'smtp_port', 'smtp_username', 'smtp_password'],
+			sendgrid: [
+				'sendgrid_api_key',
+				'sendgrid_region',
+				'sendgrid_sandbox',
+				'sendgrid_webhook_public_key'
+			]
+		} as Record<string, string[]>,
+		/** Only SendGrid uses the school address (sender verification e-mails). */
+		sendgridAddress: [
+			'sendgrid_sender_address',
+			'sendgrid_sender_city',
+			'sendgrid_sender_zip',
+			'sendgrid_sender_country'
+		]
+	},
+	sms: {
+		common: ['sms_price_per_part_pln', 'sms_max_parts'],
+		byProvider: {
+			fake: [],
+			smsapi: ['sms_api_key', 'sms_sender_name', 'sms_test_mode', 'smsapi_dlr_token']
+		} as Record<string, string[]>
+	},
+	notion: ['notion_token', 'notion_database_id', 'notion_data_source_id', 'notion_property_map']
+};
+
+/** Every key the layout places, to find the ones it does not know. */
+export const placedKeys = new Set<string>([
+	'dry_run',
+	'email_provider',
+	'sms_provider',
+	...layout.email.common,
+	...Object.values(layout.email.byProvider).flat(),
+	...layout.email.sendgridAddress,
+	...layout.sms.common,
+	...Object.values(layout.sms.byProvider).flat(),
+	...layout.notion
+]);
+
+/** The providers that reach real people. */
+export const realProviders = { email: 'sendgrid', sms: 'smsapi' } as const;
+
+export type SendingChoice = {
+	dryRun: boolean;
+	emailProvider: string;
+	smsProvider: string;
+	/** The SMTP server for the "mailpit" provider; left out means a local one. */
+	smtpHost?: string;
+};
+
+/**
+ * Whether mail sent to host cannot reach anybody: this machine or the Mailpit
+ * container. Mirrors settings.IsLocalHost in the backend.
+ */
+export function isLocalHost(host: string): boolean {
+	const h = host.trim().toLowerCase();
+	if (h === 'localhost' || h === 'mailpit' || h.endsWith('.localhost')) return true;
+	const ip = h.replace(/^\[|\]$/g, '');
+	return ip === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip);
+}
+
+/**
+ * Whether these choices make messages leave the server for real people. Like
+ * the backend, an SMTP server other than a local one counts: any relay can
+ * deliver real mail.
+ */
+export function sendsExternally(c: SendingChoice): boolean {
+	if (c.dryRun) return false;
+	if (c.emailProvider === realProviders.email) return true;
+	if (c.emailProvider === 'mailpit' && c.smtpHost !== undefined && !isLocalHost(c.smtpHost)) {
+		return true;
+	}
+	return c.smsProvider === realProviders.sms;
+}
+
+/**
+ * Whether saving `next` switches real sending on, so the page asks for the
+ * phrase before it sends anything. The backend checks again and has the last
+ * word (it answers confirmation_required).
+ */
+export function turnsRealSendingOn(current: Settings, next: SendingChoice): boolean {
+	return !current.sendsExternally && sendsExternally(next);
+}
+
 export const sourceLabels: Record<SettingItem['source'], string> = {
 	panel: 'z panelu',
 	env: 'z pliku .env',
@@ -138,9 +256,9 @@ export function collectChanges(data: FormData, current: Settings): Record<string
 			continue;
 		}
 		if (v.trim() === (item.value ?? '')) continue;
-		// An emptied address cannot be stored as "": drop the panel value instead
-		// (the setting falls back to .env or its default, e.g. no Reply-To).
-		out[item.key] = v.trim() === '' && item.kind === 'address' ? null : v.trim();
+		// An emptied field is not stored as "": the panel value goes and the setting
+		// falls back to .env or its default (e.g. no Reply-To, the default SMTP host).
+		out[item.key] = v.trim() === '' ? null : v.trim();
 	}
 	return out;
 }

@@ -21,7 +21,10 @@ const droppedRequestHeaders = new Set([
 	'transfer-encoding',
 	'upgrade',
 	'content-length',
-	'accept-encoding'
+	'accept-encoding',
+	// curl and some HTTP clients add "Expect: 100-continue" to larger uploads; Node's
+	// fetch refuses to send it, so an import relayed with it would fail.
+	'expect'
 ]);
 
 export function forwardedHeaders(source: Headers): Headers {

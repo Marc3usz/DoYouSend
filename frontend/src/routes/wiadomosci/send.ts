@@ -25,6 +25,8 @@ export type DraftSnapshot = {
 	subject: string;
 	body: string;
 	channels: readonly ('email' | 'sms')[];
+	/** Sent according to contact preferences; channels are then the backup route. */
+	respectPreferences?: boolean;
 	senderId?: string;
 	selection: {
 		groupIds: readonly string[];
@@ -36,7 +38,7 @@ export type DraftSnapshot = {
 /** A stable text form of a draft; the order of picked groups or people does not matter. */
 export function draftFingerprint(d: DraftSnapshot): string {
 	const sorted = (xs: readonly string[]) => [...xs].sort();
-	return JSON.stringify([
+	const parts: unknown[] = [
 		d.subject,
 		d.body,
 		sorted(d.channels),
@@ -44,7 +46,10 @@ export function draftFingerprint(d: DraftSnapshot): string {
 		sorted(d.selection.groupIds),
 		sorted(d.selection.recipientIds),
 		sorted(d.selection.excludedRecipientIds)
-	]);
+	];
+	// Appended only when on, so fingerprints of ordinary drafts stay as they were.
+	if (d.respectPreferences) parts.push('respect-preferences');
+	return JSON.stringify(parts);
 }
 
 export type IdempotencyState = { fingerprint: string; key: string };

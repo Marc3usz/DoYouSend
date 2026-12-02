@@ -17,6 +17,8 @@ const fieldErrorTexts: Record<ImportFieldError['field'], string> = {
 	phone: 'Niepoprawny numer telefonu, oczekiwany np. +48 500 100 101',
 	classes: 'Niepoprawna klasa — wpisz np. „3A” albo „1B, 3A”; uczeń może mieć tylko jedną klasę',
 	contact: 'Brak e-maila i telefonu — potrzebny jest co najmniej jeden',
+	contact_preference:
+		'Nieznana preferencja — wpisz „e-mail”, „SMS” albo zostaw puste (brak preferencji)',
 	encoding: 'Wiersz nie jest zapisany w UTF-8 — zapisz plik jako „CSV UTF-8”',
 	row: 'Nie udało się odczytać wiersza'
 };

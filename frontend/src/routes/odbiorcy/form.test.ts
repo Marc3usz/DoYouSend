@@ -18,8 +18,18 @@ describe('readForm and toInput', () => {
 			email: null,
 			phone: '500 100 101',
 			type: 'parent',
-			classes: ['1b', '3A']
+			classes: ['1b', '3A'],
+			contactPreference: null
 		});
+	});
+
+	it('sends the contact preference, and null for none or an unknown value', () => {
+		const data = new FormData();
+		data.set('contactPreference', 'sms');
+		expect(toInput(readForm(data)).contactPreference).toBe('sms');
+		data.set('contactPreference', 'fax');
+		expect(toInput(readForm(data)).contactPreference).toBeNull();
+		expect(toInput(readForm(new FormData())).contactPreference).toBeNull();
 	});
 
 	it('sends no class when the field is blank', () => {

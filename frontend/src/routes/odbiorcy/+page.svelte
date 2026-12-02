@@ -4,7 +4,9 @@
 	import { navigating, page as pageState } from '$app/state';
 	import type { PageProps } from './$types';
 	import HealthPanel from './HealthPanel.svelte';
-	import { listHref, pageCount, parseListParams, ariaSort, sortHref, sortIndicator } from './list';
+	import Icon from '$lib/components/Icon.svelte';
+	import { listHref, pageCount, parseListParams, ariaSort, sortHref } from './list';
+	import type { RecipientSortField } from '$lib/api/recipients';
 	import { issueHint, issueText, recipientTypeLabel } from './messages';
 
 	let { data }: PageProps = $props();
@@ -63,22 +65,41 @@
 	<title>Odbiorcy — DoYouSend</title>
 </svelte:head>
 
-<h1>Odbiorcy</h1>
+{#snippet sortHeader(col: RecipientSortField, label: string)}
+	{@const sortState = ariaSort(data.params, col)}
+	<th scope="col" aria-sort={sortState}>
+		<a class="th-sort" class:active={sortState !== 'none'} href={sortHref(data.params, col)}>
+			{label}
+			<span class="sort-icon" class:desc={sortState === 'descending'} aria-hidden="true">
+				<Icon name="chevron-down" size={14} />
+			</span>
+		</a>
+	</th>
+{/snippet}
 
-<p class="actions">
-	<a class="button primary" href="/odbiorcy/nowy">Dodaj odbiorcę</a>
-	<a class="button" href="/odbiorcy/import">Import z pliku</a>
-	<a class="button" href="/odbiorcy/do-poprawy">Do poprawy</a>
-	<a class="button" href="/odbiorcy/duplikaty">Możliwe duplikaty</a>
-	<a class="button" href="/grupy">Grupy</a>
-</p>
+<div class="page-head">
+	<div>
+		<h1>Odbiorcy</h1>
+		<p class="lead">Rodzice i uczniowie, do których trafiają wiadomości e-mailem i SMS-em</p>
+	</div>
+	<div class="actions">
+		<a class="button" href="/odbiorcy/import"><Icon name="upload" /> Import z pliku</a>
+		<a class="button primary" href="/odbiorcy/nowy"><Icon name="user-plus" /> Dodaj odbiorcę</a>
+	</div>
+</div>
+
+<nav class="shortcuts" aria-label="Porządkowanie bazy">
+	<a href="/odbiorcy/do-poprawy"><Icon name="alert-triangle" /> Do poprawy</a>
+	<a href="/odbiorcy/duplikaty"><Icon name="copy" /> Możliwe duplikaty</a>
+	<a href="/grupy"><Icon name="layers" /> Grupy</a>
+</nav>
 
 {#if data.counts && !filtered}
 	<HealthPanel counts={data.counts} />
 {/if}
 
 {#if deleted}
-	<p class="notice" role="status">Odbiorca został usunięty.</p>
+	<p class="notice" role="status">Odbiorca został usunięty</p>
 {/if}
 
 <!-- A plain GET form: the filters land in the URL, so a view can be linked. -->
@@ -94,15 +115,18 @@
 	{#if data.params.order !== 'asc'}
 		<input type="hidden" name="order" value={data.params.order} />
 	{/if}
-	<label>
+	<label class="grow">
 		Szukaj
-		<input
-			type="search"
-			name="q"
-			bind:value={qInput}
-			maxlength="100"
-			placeholder="imię, nazwisko, e-mail lub telefon"
-		/>
+		<span class="search-field">
+			<Icon name="search" />
+			<input
+				type="search"
+				name="q"
+				bind:value={qInput}
+				maxlength="100"
+				placeholder="Imię, nazwisko, e-mail lub telefon"
+			/>
+		</span>
 	</label>
 	<label>
 		Typ
@@ -124,102 +148,102 @@
 			<option value="sms">bez działającego telefonu</option>
 		</select>
 	</label>
-	<button type="submit">Filtruj</button>
-	{#if filtered}
-		<a href="/odbiorcy">Wyczyść</a>
-	{/if}
+	<noscript><button type="submit">Filtruj</button></noscript>
+	<a
+		class="button ghost clear"
+		class:hidden={!filtered}
+		href="/odbiorcy"
+		aria-hidden={!filtered}
+		tabindex={filtered ? undefined : -1}><Icon name="x" /> Wyczyść filtry</a
+	>
 </form>
 
 {#if data.failure}
 	<div class="error" role="alert"><p>{data.failure}</p></div>
 {:else if data.page}
 	<p class="summary" aria-live="polite">
-		{#if navigating.to}Szukam…
-		{/if}{#if filtered}Pasujących odbiorców{:else}Odbiorców w bazie{/if}:
-		<strong>{data.page.total}</strong>
+		{#if navigating.to}
+			<span class="spinner" aria-hidden="true"></span> Szukam…
+		{:else}
+			{filtered ? 'Pasujących odbiorców' : 'Odbiorców w bazie'}:
+			<strong>{data.page.total}</strong>
+		{/if}
 	</p>
 
 	{#if data.page.items.length === 0}
-		<p>
+		<div class="empty">
+			<Icon name={filtered ? 'search' : 'users'} size={24} />
 			{#if filtered}
-				Nikt nie pasuje do tych filtrów.
+				<p>Nikt nie pasuje do tych filtrów</p>
+				<a href="/odbiorcy">Wyczyść filtry</a>
 			{:else if data.page.total === 0}
-				Baza jest pusta. <a href="/odbiorcy/nowy">Dodaj pierwszego odbiorcę</a> albo
-				<a href="/odbiorcy/import">sprawdź plik do importu</a>.
+				<p>Baza jest pusta. Dodaj pierwszą osobę albo wczytaj listę z pliku.</p>
+				<p class="empty-actions">
+					<a class="button primary" href="/odbiorcy/nowy"
+						><Icon name="user-plus" /> Dodaj odbiorcę</a
+					>
+					<a class="button" href="/odbiorcy/import"><Icon name="upload" /> Import z pliku</a>
+				</p>
 			{:else}
-				Ta strona listy jest pusta. <a href={listHref({ ...data.params, page: 1 })}
-					>Wróć do początku</a
-				>.
+				<p>Ta strona listy jest pusta</p>
+				<a href={listHref({ ...data.params, page: 1 })}>Wróć do początku</a>
 			{/if}
-		</p>
+		</div>
 	{:else}
-		<table>
-			<thead>
-				<tr>
-					<th scope="col" aria-sort={ariaSort(data.params, 'name')}>
-						<a class="th-sort" href={sortHref(data.params, 'name')}>
-							Nazwisko i imię <span class="sort-icon" aria-hidden="true"
-								>{sortIndicator(data.params, 'name')}</span
-							>
-						</a>
-					</th>
-					<th scope="col" aria-sort={ariaSort(data.params, 'type')}>
-						<a class="th-sort" href={sortHref(data.params, 'type')}>
-							Typ <span class="sort-icon" aria-hidden="true"
-								>{sortIndicator(data.params, 'type')}</span
-							>
-						</a>
-					</th>
-					<th scope="col" aria-sort={ariaSort(data.params, 'class')}>
-						<a class="th-sort" href={sortHref(data.params, 'class')}>
-							Klasa <span class="sort-icon" aria-hidden="true"
-								>{sortIndicator(data.params, 'class')}</span
-							>
-						</a>
-					</th>
-					<th scope="col" aria-sort={ariaSort(data.params, 'email')}>
-						<a class="th-sort" href={sortHref(data.params, 'email')}>
-							E-mail <span class="sort-icon" aria-hidden="true"
-								>{sortIndicator(data.params, 'email')}</span
-							>
-						</a>
-					</th>
-					<th scope="col" aria-sort={ariaSort(data.params, 'phone')}>
-						<a class="th-sort" href={sortHref(data.params, 'phone')}>
-							Telefon <span class="sort-icon" aria-hidden="true"
-								>{sortIndicator(data.params, 'phone')}</span
-							>
-						</a>
-					</th>
-					<th scope="col">Uwagi</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each data.page.items as r (r.id)}
+		<div class="list" class:busy={!!navigating.to}>
+			<table class="stack">
+				<thead>
 					<tr>
-						<td><a href="/odbiorcy/{r.id}">{r.lastName} {r.firstName}</a></td>
-						<td>{recipientTypeLabel(r.type)}</td>
-						<td>{r.classes.length > 0 ? r.classes.join(', ') : '—'}</td>
-						<td>{r.email ?? '—'}</td>
-						<td>{r.phone ?? '—'}</td>
-						<td>
-							{#each r.issues as issue (issue.channel)}
-								<span class="issue" title={issueHint(issue)}>{issueText(issue)}</span>
-							{/each}
-						</td>
+						{@render sortHeader('name', 'Nazwisko i imię')}
+						{@render sortHeader('type', 'Typ')}
+						{@render sortHeader('class', 'Klasa')}
+						{@render sortHeader('email', 'E-mail')}
+						{@render sortHeader('phone', 'Telefon')}
+						<th scope="col">Uwagi</th>
 					</tr>
-				{/each}
-			</tbody>
-		</table>
+				</thead>
+				<tbody>
+					{#each data.page.items as r (r.id)}
+						<tr>
+							<td><a class="name" href="/odbiorcy/{r.id}">{r.lastName} {r.firstName}</a></td>
+							<td data-label="Typ">{recipientTypeLabel(r.type)}</td>
+							<td data-label="Klasa">
+								{#if r.classes.length > 0}{r.classes.join(', ')}{:else}<span class="muted">—</span
+									>{/if}
+							</td>
+							<td class="contact" data-label="E-mail"
+								>{#if r.email}{r.email}{:else}<span class="muted">—</span>{/if}</td
+							>
+							<td class="contact" data-label="Telefon"
+								>{#if r.phone}{r.phone}{:else}<span class="muted">—</span>{/if}</td
+							>
+							<td data-label="Uwagi" class:stack-hide={r.issues.length === 0}>
+								{#each r.issues as issue (issue.channel)}
+									<span class="badge warning" title={issueHint(issue)}>{issueText(issue)}</span>
+								{/each}
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
 
 		{#if lastPage > 1}
 			<nav class="pager" aria-label="Strony listy">
 				{#if data.params.page > 1}
-					<a href={listHref({ ...data.params, page: data.params.page - 1 })}>← Poprzednia</a>
+					<a href={listHref({ ...data.params, page: data.params.page - 1 })}
+						><Icon name="chevron-left" /> Poprzednia</a
+					>
+				{:else}
+					<span class="spacer"></span>
 				{/if}
 				<span>Strona {data.params.page} z {lastPage}</span>
 				{#if data.params.page < lastPage}
-					<a href={listHref({ ...data.params, page: data.params.page + 1 })}>Następna →</a>
+					<a href={listHref({ ...data.params, page: data.params.page + 1 })}
+						>Następna <Icon name="chevron-right" /></a
+					>
+				{:else}
+					<span class="spacer"></span>
 				{/if}
 			</nav>
 		{/if}
@@ -227,49 +251,94 @@
 {/if}
 
 <style>
-	.actions {
+	.shortcuts {
 		display: flex;
 		flex-wrap: wrap;
-		gap: var(--space-2);
+		gap: var(--space-1) var(--space-4);
+		margin: calc(-1 * var(--space-2)) 0 var(--space-5);
+		font-size: var(--text-sm);
 	}
-	.filters {
-		display: flex;
-		gap: 0.75rem;
-		align-items: end;
-		flex-wrap: wrap;
-		margin: 1rem 0;
-	}
-	.filters label {
-		display: flex;
-		flex-direction: column;
-		font-size: 0.9rem;
-	}
-	.issue {
-		display: inline-block;
-		margin-right: 0.35rem;
-		padding: 0 0.4rem;
-		border-radius: 0.25rem;
-		background: var(--color-warning-soft);
-		color: var(--color-warning);
-		font-size: 0.85rem;
-	}
-	.pager {
-		display: flex;
-		gap: 1rem;
-		align-items: center;
-	}
-	.th-sort {
-		color: inherit;
-		text-decoration: none;
+	.shortcuts a {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: var(--space-2);
+		color: var(--color-text-muted);
+		text-decoration: none;
 	}
-	.th-sort:hover {
+	.shortcuts a:hover {
+		color: var(--color-primary);
+	}
+	.filters .grow {
+		flex: 1 1 16rem;
+		max-width: 24rem;
+	}
+	.clear.hidden {
+		visibility: hidden;
+	}
+	.summary {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-height: 1.5rem;
+		margin: 0 0 var(--space-3);
+		color: var(--color-text-muted);
+		font-size: var(--text-sm);
+	}
+	.summary strong {
+		color: var(--color-text);
+	}
+	.list {
+		transition: opacity var(--dur) var(--ease);
+	}
+	.list.busy {
+		opacity: 0.6;
+	}
+	.name {
+		font-weight: 500;
+		text-decoration: none;
+	}
+	.name:hover {
 		text-decoration: underline;
 	}
+	.contact {
+		overflow-wrap: anywhere;
+	}
+	td .badge + .badge {
+		margin-left: var(--space-1);
+	}
+	.th-sort {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		color: inherit;
+		text-decoration: none;
+	}
+	.th-sort:hover,
+	.th-sort.active {
+		color: var(--color-text);
+	}
 	.sort-icon {
-		font-size: 0.75em;
-		opacity: 0.7;
+		display: inline-flex;
+		opacity: 0;
+		transform: rotate(180deg);
+		transition:
+			opacity var(--dur-fast) var(--ease),
+			transform var(--dur) var(--ease);
+	}
+	.th-sort:hover .sort-icon {
+		opacity: 0.5;
+	}
+	.th-sort.active .sort-icon {
+		opacity: 1;
+	}
+	.sort-icon.desc {
+		transform: none;
+	}
+	.empty-actions {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: var(--space-2);
+		margin-top: var(--space-2);
 	}
 </style>

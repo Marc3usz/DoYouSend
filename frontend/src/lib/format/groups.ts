@@ -1,6 +1,6 @@
 // Splits the group list (already in the backend's order: fixed built-in
-// groups, class groups by class, custom groups by name) into the three
-// sections of the groups page.
+// groups, class groups by class, custom groups by name) into three sections:
+// built-in, classes and custom. Used by the groups page and the composer.
 import type { Group } from '$lib/api/groups';
 
 export type ClassRow = { className: string; students?: Group; parents?: Group };

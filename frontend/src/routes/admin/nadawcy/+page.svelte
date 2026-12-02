@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import type { SubmitFunction } from '@sveltejs/kit';
+	import Icon from '$lib/components/Icon.svelte';
+	import { askConfirm, toast, type ConfirmOptions } from '$lib/components/feedback.svelte';
 	import { senderReasonText } from '$lib/format/senders';
 	import { dateTimeText } from '$lib/format/text';
 	import type { PageProps } from './$types';
@@ -14,9 +16,6 @@
 		form?.action === 'domain' && 'id' in form && form.id === id ? form : null;
 	const addressRow = (id: string) =>
 		form?.action === 'address' && 'id' in form && form.id === id ? form : null;
-	const removed = $derived(
-		form?.action === 'domainRemoved' || form?.action === 'addressRemoved' ? form : null
-	);
 	const addFields = (f: typeof domainAdd | typeof addressAdd): Record<string, string> =>
 		(f && 'fields' in f ? f.fields : undefined) ?? {};
 	const keptUserIds = $derived(
@@ -29,9 +28,9 @@
 	// The form being sent; its buttons wait, so nothing goes twice.
 	let pending = $state<string | null>(null);
 
-	function guarded(key: string, question?: string): SubmitFunction {
-		return ({ cancel }) => {
-			if (question && !confirm(question)) {
+	function guarded(key: string, question?: ConfirmOptions): SubmitFunction {
+		return async ({ cancel }) => {
+			if (question && !(await askConfirm(question))) {
 				cancel();
 				return;
 			}
@@ -48,35 +47,40 @@
 		try {
 			await navigator.clipboard.writeText(value);
 			copied = key;
+			toast('Skopiowano do schowka');
 			setTimeout(() => {
 				if (copied === key) copied = null;
 			}, 2000);
 		} catch {
 			// No clipboard (plain HTTP): the value stays selectable in the table.
+			toast('Nie udało się skopiować — zaznacz wartość i skopiuj ją ręcznie', 'error');
 		}
 	}
+
+	// Successes go to the corner, so cards do not jump; failures stay in their card.
+	$effect(() => {
+		if (form && 'done' in form && typeof form.done === 'string') toast(form.done);
+	});
 </script>
 
 <svelte:head>
 	<title>Nadawcy e-maili — DoYouSend</title>
 </svelte:head>
 
-<p><a href="/admin">← Panel administratora</a></p>
-<h1>Nadawcy e-maili</h1>
-<p class="lead">
-	Skąd wychodzą e-maile szkoły. Wspólny adres ustawiasz w
-	<a href="/admin/ustawienia">Ustawieniach wysyłki</a>; tutaj — domeny szkoły i adresy, które
-	udostępniasz wybranym pracownikom.
-</p>
-
-<div aria-live="polite">
-	{#if removed}
-		<p class="notice">{removed.done}</p>
-	{/if}
+<a class="back" href="/admin"><Icon name="arrow-left" /> Panel administratora</a>
+<div class="page-head">
+	<div>
+		<h1>Nadawcy e-maili</h1>
+		<p class="lead">
+			Skąd wychodzą e-maile szkoły. Wspólny adres ustawiasz w
+			<a href="/admin/ustawienia">Ustawieniach wysyłki</a>; tutaj — domeny szkoły i adresy, które
+			udostępniasz wybranym pracownikom.
+		</p>
+	</div>
 </div>
 
 <section aria-labelledby="domains-heading">
-	<h2 id="domains-heading">Domeny</h2>
+	<h2 id="domains-heading"><Icon name="globe" size={20} /> Domeny</h2>
 	<p>
 		Gdy domena szkoły jest uwierzytelniona w SendGrid, każdy użytkownik, którego adres logowania
 		jest w tej domenie, automatycznie wysyła e-maile ze swojego adresu — bez osobnej weryfikacji.
@@ -100,7 +104,8 @@
 						class="badge"
 						class:success={domain.status === 'valid'}
 						class:warning={domain.status === 'pending'}
-						class:danger={domain.status === 'missing'}>{domainStatusLabels[domain.status]}</span
+						class:danger={domain.status === 'missing'}
+						><span class="dot"></span>{domainStatusLabels[domain.status]}</span
 					>
 				</header>
 				<p class="hint">
@@ -134,34 +139,38 @@
 									<tr>
 										<td>{dnsTypeLabels[record.type]}</td>
 										<td>
-											<code class="dns">{record.host}</code>
-											<button
-												type="button"
-												class="link"
-												onclick={() => copy(record.host, `${key}:host`)}
-												aria-label="Kopiuj nazwę {record.host}"
-												>{copied === `${key}:host` ? 'skopiowano' : 'kopiuj'}</button
-											>
+											<span class="dns-cell">
+												<code class="dns">{record.host}</code>
+												<button
+													type="button"
+													class="ghost small icon-only"
+													class:done={copied === `${key}:host`}
+													onclick={() => copy(record.host, `${key}:host`)}
+													title="Kopiuj"
+													aria-label="Kopiuj nazwę {record.host}"
+													><Icon name={copied === `${key}:host` ? 'copy-check' : 'copy'} /></button
+												>
+											</span>
 										</td>
 										<td>
-											<code class="dns">{record.data}</code>
-											<button
-												type="button"
-												class="link"
-												onclick={() => copy(record.data, `${key}:data`)}
-												aria-label="Kopiuj wartość rekordu {record.host}"
-												>{copied === `${key}:data` ? 'skopiowano' : 'kopiuj'}</button
-											>
+											<span class="dns-cell">
+												<code class="dns">{record.data}</code>
+												<button
+													type="button"
+													class="ghost small icon-only"
+													class:done={copied === `${key}:data`}
+													onclick={() => copy(record.data, `${key}:data`)}
+													title="Kopiuj"
+													aria-label="Kopiuj wartość rekordu {record.host}"
+													><Icon name={copied === `${key}:data` ? 'copy-check' : 'copy'} /></button
+												>
+											</span>
 										</td>
 										<td>
 											{#if record.valid}
-												<span class="ok" aria-hidden="true">✓</span><span class="visually-hidden"
-													>widoczny</span
-												>
+												<span class="ok"><Icon name="check" label="widoczny" /></span>
 											{:else}
-												<span class="bad" aria-hidden="true">✗</span><span class="visually-hidden"
-													>jeszcze niewidoczny</span
-												>
+												<span class="bad"><Icon name="x" label="jeszcze niewidoczny" /></span>
 											{/if}
 										</td>
 									</tr>
@@ -178,43 +187,44 @@
 					>
 						<input type="hidden" name="id" value={domain.id} />
 						<button type="submit" class="primary" disabled={pending !== null}>
+							{#if pending === `validate:${domain.id}`}<span class="spinner" aria-hidden="true"
+								></span>{:else}<Icon name="refresh" />{/if}
 							{pending === `validate:${domain.id}` ? 'Sprawdzam…' : 'Sprawdź DNS'}
 						</button>
 					</form>
 					<form
 						method="POST"
 						action="?/domainRemove"
-						use:enhance={guarded(
-							`domainRemove:${domain.id}`,
-							`Usunąć domenę ${domain.domain}? Jej użytkownicy przestaną wysyłać ze swoich adresów i wrócą do wspólnego adresu szkoły.`
-						)}
+						use:enhance={guarded(`domainRemove:${domain.id}`, {
+							title: `Usunąć domenę ${domain.domain}?`,
+							message:
+								'Jej użytkownicy przestaną wysyłać ze swoich adresów i wrócą do wspólnego adresu szkoły.',
+							confirmLabel: 'Usuń domenę',
+							tone: 'danger'
+						})}
 					>
 						<input type="hidden" name="id" value={domain.id} />
-						<button type="submit" class="danger" disabled={pending !== null}>Usuń domenę</button>
+						<button type="submit" class="danger" disabled={pending !== null}
+							><Icon name="trash" /> Usuń domenę</button
+						>
 					</form>
-				</div>
-				<div aria-live="polite">
-					{#if row && 'done' in row}<p class="notice">{row.done}</p>{/if}
 				</div>
 				{#if row && 'failure' in row && row.failure}
 					<p class="error" role="alert">{row.failure}</p>
 				{/if}
 			</article>
 		{:else}
-			<p class="hint">Nie dodano jeszcze żadnej domeny.</p>
+			<div class="empty"><p>Nie dodano jeszcze żadnej domeny</p></div>
 		{/each}
 
 		<form
 			method="POST"
 			action="?/domainAdd"
 			use:enhance={guarded('domainAdd')}
-			class="add"
+			class="add card"
 			novalidate
 		>
-			<h3>Dodaj domenę</h3>
-			<div aria-live="polite">
-				{#if domainAdd && 'done' in domainAdd}<p class="notice">{domainAdd.done}</p>{/if}
-			</div>
+			<h3><Icon name="plus" /> Dodaj domenę</h3>
 			{#if domainAdd && 'failure' in domainAdd && domainAdd.failure}
 				<p class="error" role="alert">{domainAdd.failure}</p>
 			{/if}
@@ -234,7 +244,7 @@
 			<p class="hint" id="new-domain-hint">
 				Sama domena, bez „@” i „https://”. SendGrid przygotuje rekordy DNS do dodania.
 			</p>
-			<button type="submit" disabled={pending !== null}>
+			<button type="submit" class="primary" disabled={pending !== null}>
 				{pending === 'domainAdd' ? 'Dodaję…' : 'Dodaj domenę'}
 			</button>
 		</form>
@@ -242,7 +252,7 @@
 </section>
 
 <section aria-labelledby="addresses-heading">
-	<h2 id="addresses-heading">Adresy do delegowania</h2>
+	<h2 id="addresses-heading"><Icon name="at-sign" size={20} /> Adresy do delegowania</h2>
 	<p>
 		Wspólne adresy (np. sekretariatu), z których mogą wysyłać wybrane osoby. Kto ma dostęp, zobaczy
 		adres na liście „Nadawca e-maila” w kreatorze wiadomości.
@@ -257,9 +267,11 @@
 				<header class="row-head">
 					<h3 id="address-{address.id}">{address.email}</h3>
 					{#if address.usable}
-						<span class="badge success">gotowy do wysyłki</span>
+						<span class="badge success"><span class="dot"></span>gotowy do wysyłki</span>
 					{:else}
-						<span class="badge warning">{senderReasonText(address.reason)}</span>
+						<span class="badge warning"
+							><span class="dot"></span>{senderReasonText(address.reason)}</span
+						>
 					{/if}
 				</header>
 				<p class="hint">Mogą wysyłać: {usersText(address.users)}</p>
@@ -299,41 +311,43 @@
 						<button type="submit" class="primary" disabled={pending !== null || !data.users}>
 							{pending === `addressUpdate:${address.id}` ? 'Zapisuję…' : 'Zapisz'}
 						</button>
+						<button
+							type="submit"
+							form="remove-{address.id}"
+							class="danger"
+							disabled={pending !== null}><Icon name="trash" /> Usuń adres</button
+						>
 					</div>
 				</form>
 				<form
+					id="remove-{address.id}"
 					method="POST"
 					action="?/addressRemove"
-					use:enhance={guarded(
-						`addressRemove:${address.id}`,
-						`Usunąć adres ${address.email}? Osoby, które z niego wysyłały, wrócą do wspólnego adresu szkoły.`
-					)}
+					use:enhance={guarded(`addressRemove:${address.id}`, {
+						title: `Usunąć adres ${address.email}?`,
+						message: 'Osoby, które z niego wysyłały, wrócą do wspólnego adresu szkoły.',
+						confirmLabel: 'Usuń adres',
+						tone: 'danger'
+					})}
 				>
 					<input type="hidden" name="id" value={address.id} />
-					<button type="submit" class="danger" disabled={pending !== null}>Usuń adres</button>
 				</form>
-				<div aria-live="polite">
-					{#if row && 'done' in row}<p class="notice">{row.done}</p>{/if}
-				</div>
 				{#if row && 'failure' in row && row.failure}
 					<p class="error" role="alert">{row.failure}</p>
 				{/if}
 			</article>
 		{:else}
-			<p class="hint">Nie dodano jeszcze żadnego adresu.</p>
+			<div class="empty"><p>Nie dodano jeszcze żadnego adresu</p></div>
 		{/each}
 
 		<form
 			method="POST"
 			action="?/addressAdd"
 			use:enhance={guarded('addressAdd')}
-			class="add"
+			class="add card"
 			novalidate
 		>
-			<h3>Dodaj adres</h3>
-			<div aria-live="polite">
-				{#if addressAdd && 'done' in addressAdd}<p class="notice">{addressAdd.done}</p>{/if}
-			</div>
+			<h3><Icon name="plus" /> Dodaj adres</h3>
 			{#if addressAdd && 'failure' in addressAdd && addressAdd.failure}
 				<p class="error" role="alert">{addressAdd.failure}</p>
 			{/if}
@@ -387,7 +401,7 @@
 				Adres musi być w uwierzytelnionej domenie albo zweryfikowany w SendGrid, zanim da się z
 				niego wysyłać.
 			</p>
-			<button type="submit" disabled={pending !== null}>
+			<button type="submit" class="primary" disabled={pending !== null}>
 				{pending === 'addressAdd' ? 'Dodaję…' : 'Dodaj adres'}
 			</button>
 		</form>
@@ -395,7 +409,7 @@
 </section>
 
 <section aria-labelledby="own-heading">
-	<h2 id="own-heading">Własne adresy pracowników</h2>
+	<h2 id="own-heading"><Icon name="user" size={20} /> Własne adresy pracowników</h2>
 	<p>
 		Pojedynczy adres pracownika spoza uwierzytelnionej domeny zgłaszasz do weryfikacji w kolumnie
 		„Nadawca e-mail” na stronie <a href="/admin/uzytkownicy">Użytkownicy</a>.
@@ -404,13 +418,28 @@
 
 <style>
 	section {
-		margin-bottom: var(--space-6);
+		margin-bottom: var(--space-7);
+	}
+	section > h2 {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		margin-top: 0;
+	}
+	section > h2 :global(svg) {
+		color: var(--color-text-muted);
+	}
+	section > p {
+		color: var(--color-text-muted);
+		max-width: 46rem;
 	}
 	.row-head {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.5rem 1rem;
+		justify-content: space-between;
+		gap: var(--space-2) var(--space-4);
+		margin-bottom: var(--space-2);
 	}
 	.row-head h3 {
 		margin: 0;
@@ -418,53 +447,78 @@
 	}
 	.table-scroll {
 		overflow-x: auto;
+		margin-top: var(--space-3);
+	}
+	.dns-cell {
+		display: flex;
+		align-items: flex-start;
+		gap: var(--space-1);
 	}
 	.dns {
 		overflow-wrap: anywhere;
 		word-break: break-all;
+		margin-top: var(--space-1);
+	}
+	.dns-cell button {
+		margin-top: -0.125rem;
+	}
+	.dns-cell button.done {
+		color: var(--color-success);
 	}
 	.ok {
 		color: var(--color-success);
-		font-weight: 700;
 	}
 	.bad {
 		color: var(--color-danger);
-		font-weight: 700;
 	}
 	.actions {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
-		margin: 0.5rem 0;
+		gap: var(--space-2);
+		margin: var(--space-3) 0 0;
 	}
 	.add,
 	.delegate {
 		display: flex;
 		flex-direction: column;
-		gap: 0.4rem;
-		max-width: 32rem;
+		gap: var(--space-2);
+		max-width: 36rem;
 	}
 	.add {
 		margin-top: var(--space-4);
+		background: var(--color-surface-muted);
+		box-shadow: none;
+		border-style: dashed;
 	}
 	.add h3 {
-		margin-top: 0;
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		margin: 0 0 var(--space-2);
+		font-size: var(--text-base);
 	}
 	.add button {
 		align-self: flex-start;
+		margin-top: var(--space-2);
+	}
+	.add label,
+	.delegate label:not(.check) {
+		margin-top: var(--space-2);
 	}
 	/* Fieldsets default to their content's width; long e-mails must wrap on phones. */
 	fieldset {
 		min-width: 0;
+		margin: var(--space-2) 0 0;
 	}
 	.check {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 0.5rem;
+		align-items: center;
+		gap: var(--space-1) var(--space-2);
 		overflow-wrap: anywhere;
-		font-weight: normal;
-		padding: 0.15rem 0;
+		font-weight: 400;
+		padding: var(--space-1) 0;
+		cursor: pointer;
 	}
 	.muted {
 		color: var(--color-text-muted);

@@ -80,6 +80,12 @@ describe('estimateWarnings', () => {
 		expect(estimateWarnings(empty)).toEqual([]);
 	});
 
+	it('does not name one missing contact when preferences decide the channel', () => {
+		expect(estimateWarnings({ ...empty, unreachableCount: 1 }, ['email', 'sms'], true)).toEqual([
+			'1 odbiorca nie ma danych do swojego kanału (preferowanego albo zapasowego) — nie dostanie wiadomości.'
+		]);
+	});
+
 	it('names unknown placeholders and the supported ones', () => {
 		expect(estimateWarnings({ ...empty, unknownPlaceholders: ['klasa', 'data'] })).toEqual([
 			'Nieznane pola {{klasa}}, {{data}} — dostępne są tylko {{imie}} i {{nazwisko}}. Z takimi polami wiadomość nie zostanie wysłana.'

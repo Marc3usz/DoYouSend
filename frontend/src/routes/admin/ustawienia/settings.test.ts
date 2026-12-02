@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '$lib/api/client';
 import type { SettingItem, Settings } from '$lib/api/admin';
-import { collectChanges, keptValues, settingsFailureOf } from './settings';
+import {
+	collectChanges,
+	keptValues,
+	layout,
+	placedKeys,
+	isLocalHost,
+	sendsExternally,
+	settingsFailureOf,
+	turnsRealSendingOn
+} from './settings';
 
 const item = (over: Partial<SettingItem>): SettingItem => ({
 	key: 'sms_sender_name',
@@ -114,5 +123,87 @@ describe('settingsFailureOf', () => {
 		const got = settingsFailureOf(apiError(409, { code: 'batches_running', message: 'x' }));
 		expect(got.needsConfirmation).toBe(false);
 		expect(got.failure).toMatch(/Trwa wysyłka/);
+	});
+});
+
+describe('collectChanges with emptied fields', () => {
+	it('drops the panel value of any emptied field instead of storing an empty string', () => {
+		const withHost: Settings = {
+			...current,
+			items: [item({ key: 'smtp_host', group: 'email', value: 'mailpit', source: 'panel' })]
+		};
+		expect(collectChanges(form({ smtp_host: ' ' }), withHost)).toEqual({ smtp_host: null });
+	});
+	it('leaves out a field the page did not show', () => {
+		expect(collectChanges(form({}), current)).toEqual({});
+	});
+});
+
+describe('turnsRealSendingOn', () => {
+	const off = { ...current, sendsExternally: false };
+	it('is true when test mode goes off with a real provider', () => {
+		expect(
+			turnsRealSendingOn(off, { dryRun: false, emailProvider: 'sendgrid', smsProvider: 'fake' })
+		).toBe(true);
+		expect(
+			turnsRealSendingOn(off, { dryRun: false, emailProvider: 'mailpit', smsProvider: 'smsapi' })
+		).toBe(true);
+	});
+	it('is false in test mode or with local providers only', () => {
+		expect(
+			turnsRealSendingOn(off, { dryRun: true, emailProvider: 'sendgrid', smsProvider: 'smsapi' })
+		).toBe(false);
+		expect(
+			turnsRealSendingOn(off, { dryRun: false, emailProvider: 'mailpit', smsProvider: 'fake' })
+		).toBe(false);
+	});
+	it('is false when real sending is already on', () => {
+		expect(
+			turnsRealSendingOn(
+				{ ...current, sendsExternally: true },
+				{ dryRun: false, emailProvider: 'sendgrid', smsProvider: 'fake' }
+			)
+		).toBe(false);
+	});
+});
+
+describe('layout', () => {
+	it('places every provider field under exactly one provider', () => {
+		const email = Object.values(layout.email.byProvider).flat();
+		expect(new Set(email).size).toBe(email.length);
+		expect(layout.email.byProvider.sendgrid).not.toContain('smtp_host');
+		expect(placedKeys.has('dry_run')).toBe(true);
+	});
+});
+
+describe('isLocalHost', () => {
+	it.each([
+		'localhost',
+		' LocalHost ',
+		'mailpit',
+		'smtp.localhost',
+		'127.0.0.1',
+		'127.1.2.3',
+		'::1',
+		'[::1]'
+	])('%s is local', (host) => expect(isLocalHost(host)).toBe(true));
+	it.each(['smtp.szkola.example', '10.0.0.5', '', 'mailpit.example.test', '128.0.0.1'])(
+		'%s is not local',
+		(host) => expect(isLocalHost(host)).toBe(false)
+	);
+});
+
+describe('sendsExternally with an SMTP server', () => {
+	const live = { dryRun: false, emailProvider: 'mailpit', smsProvider: 'fake' };
+	it('counts a relay that is not local, like the backend', () => {
+		expect(sendsExternally({ ...live, smtpHost: 'smtp.szkola.example' })).toBe(true);
+		expect(sendsExternally({ ...live, smtpHost: 'localhost' })).toBe(false);
+		expect(sendsExternally({ ...live, smtpHost: 'mailpit' })).toBe(false);
+	});
+	it('assumes the local default when the host is not known', () => {
+		expect(sendsExternally(live)).toBe(false);
+	});
+	it('never counts in test mode', () => {
+		expect(sendsExternally({ ...live, dryRun: true, smtpHost: 'smtp.szkola.example' })).toBe(false);
 	});
 });

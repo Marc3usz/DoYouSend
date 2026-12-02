@@ -12,6 +12,8 @@ export type InitialDraft = {
 	subject: string;
 	body: string;
 	channelMode: ChannelMode;
+	/** The copied batch followed contact preferences; channelMode was its backup route. */
+	respectPreferences: boolean;
 	groupIds: string[];
 	recipients: PickedPerson[];
 	excludedRecipientIds: string[];
@@ -75,6 +77,7 @@ export const load: PageServerLoad = async ({ url, fetch }) => {
 				subject: b.subject,
 				body: b.body,
 				channelMode: channelModeOf(b.channels),
+				respectPreferences: b.respectPreferences ?? false,
 				groupIds: kept.map((g) => g.id),
 				recipients,
 				excludedRecipientIds,

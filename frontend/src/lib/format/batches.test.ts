@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { batchTitle, channelModeOf, usesChannel } from './batches';
+import { batchModeText, batchTitle, channelModeOf, targetChannels, usesChannel } from './batches';
 
 describe('channelModeOf', () => {
 	it.each([
@@ -42,5 +42,34 @@ describe('batchTitle', () => {
 	});
 	it('has a placeholder when the list row carries no body', () => {
 		expect(batchTitle({ subject: '' })).toBe('(SMS bez tematu)');
+	});
+});
+
+describe('targetChannels', () => {
+	const both = ['email', 'sms'] as const;
+	it.each([
+		['fixed mode ignores the preference', 'sms', both, ['email'], false, ['email']],
+		['preference kept', 'email', both, both, true, ['email']],
+		['preferred missing, other works', 'email', ['sms'], both, true, ['sms']],
+		['nothing works stays on the preference', 'sms', [], both, true, ['sms']],
+		['no preference takes the backup route', null, both, ['sms'], true, ['sms']],
+		['empty backup route means both', null, both, [], true, ['email', 'sms']]
+	] as const)('%s', (_, pref, working, fallback, respect, want) => {
+		expect(targetChannels(pref, working, fallback, respect)).toEqual(want);
+	});
+});
+
+describe('batchModeText', () => {
+	it('names the backup route of a batch sent by preference', () => {
+		expect(batchModeText({ channels: ['email'], respectPreferences: true })).toBe(
+			'Wedle preferencji (pozostali: tylko e-mail)'
+		);
+		expect(batchModeText({ channels: ['email', 'sms'] })).toBe('E-mail i SMS');
+		expect(batchModeText({ channels: ['email', 'sms'], respectPreferences: true })).toBe(
+			'Wedle preferencji (pozostali: e-mail i SMS)'
+		);
+	});
+	it('counts every channel as used when preferences were followed', () => {
+		expect(usesChannel(['email'], 'sms', true)).toBe(true);
 	});
 });
