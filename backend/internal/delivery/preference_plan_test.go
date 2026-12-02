@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -94,7 +95,7 @@ func TestCheckDraftPreferencesNeedSubject(t *testing.T) {
 		RespectPreferences: true,
 		CreatedBy:          "00000000-0000-4000-8000-000000000031",
 	}
-	if err := checkDraft(d); err != ErrEmptySubject {
+	if err := checkDraft(d); !errors.Is(err, ErrEmptySubject) {
 		t.Errorf("checkDraft() = %v, want ErrEmptySubject: someone may prefer e-mail", err)
 	}
 	d.RespectPreferences = false
