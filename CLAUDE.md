@@ -14,7 +14,7 @@ user-facing UI text and `docs/**` in Polish. Write answers to the team in Polish
 | Frontend  | SvelteKit 2 + Svelte 5 + TypeScript (strict), Vite            |
 | DB        | PostgreSQL 16, SQL migrations in `backend/migrations/`         |
 | Delivery  | in-process worker (`backend/internal/delivery`); state is the `deliveries` table in Postgres, no separate queue |
-| Local env | Docker Compose: Postgres, Mailpit (fake SMTP)                  |
+| Local env | Docker Compose: Postgres, Mailpit (fake SMTP); `make start` adds migrations, API and UI |
 
 Do not introduce a new framework, ORM or runtime dependency lightly — justify it in the PR
 description; dependency choices outlive whoever makes them.
@@ -37,6 +37,7 @@ backend/            Go API + delivery worker
     senders/        e-mail sender options, domain auth, delegated addresses -> domains C/D
   migrations/       numbered SQL migrations (shared, see below)
 frontend/           SvelteKit UI (routes mirror the same domain split)
+deploy/             server deployment: compose with Caddy (HTTPS), backup/restore (docs/wdrozenie.md)
 docs/               architecture, work split, git workflow, ADR archive (no new ADRs)
 docs/api/openapi.yaml   backend<->frontend contract (shared, see below)
 .claude/            shared team settings, slash commands, subagents
@@ -48,7 +49,9 @@ so packages keep talking through consumer-defined interfaces. See `docs/podzial-
 ## Commands
 
 ```bash
-make up            # docker compose: postgres + mailpit
+make start         # whole app in Docker: db, migrations, API, UI (:3000), Mailpit
+make stop          # stop it (data stays)
+make up            # docker compose: postgres + mailpit only, for dev-api/dev-web
 make migrate       # apply SQL migrations
 make dev-api       # run the Go API with `go run` (no live reload)
 make dev-web       # run SvelteKit dev server (http://localhost:5173)

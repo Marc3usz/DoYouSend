@@ -1,0 +1,141 @@
+# Wdrożenie na serwer
+
+Jak postawić DoYouSend na własnym serwerze z prawdziwym adresem i HTTPS. Wszystko
+działa w Dockerze: pliki są w katalogu `deploy/`. Praca nad kodem na własnym
+komputerze to dalej `make start` z README.
+
+Co dostajesz po `docker compose up` w `deploy/`:
+
+| Usługa    | Co robi                                                          |
+|-----------|------------------------------------------------------------------|
+| `caddy`   | przyjmuje ruch z internetu, sam pobiera i odnawia certyfikat HTTPS |
+| `web`     | interfejs (SvelteKit), przekazuje `/api/*` do API               |
+| `api`     | backend w Go i wysyłka w tle                                     |
+| `migrate` | przy każdym starcie dokłada brakujące migracje bazy i kończy     |
+| `db`      | PostgreSQL 16, niewystawiony na zewnątrz                         |
+
+Webhooki operatorów (`/providers/*`) Caddy kieruje prosto do API.
+
+## 1. Co jest potrzebne
+
+- Serwer z Linuksem (np. VPS): 2 GB RAM wystarczą. Przy 1 GB dodaj swap, bo budowa
+  interfejsu chwilowo potrzebuje ok. 1 GB.
+- Docker Engine z wtyczką `docker compose` (instrukcja: docs.docker.com/engine/install).
+- Domena albo subdomena, np. `powiadomienia.szkola.pl`, z rekordem DNS `A` (i ewentualnie
+  `AAAA`) wskazującym na serwer. Rekord musi działać, zanim uruchomisz Caddy, inaczej nie
+  dostanie certyfikatu.
+- Otwarte porty 80 i 443. Resztę portów zamknij zaporą (np. `ufw allow 22,80,443/tcp`).
+
+## 2. Pierwsze uruchomienie
+
+```bash
+git clone <adres repozytorium> /srv/doyousend
+cd /srv/doyousend/deploy
+cp .env.example .env
+chmod 600 .env
+nano .env            # DOMAIN, POSTGRES_PASSWORD, SETTINGS_ENCRYPTION_KEY
+docker compose up -d --build --wait
+docker compose exec api create-admin -email dyrektor@example.test -name "Imię Nazwisko"
+```
+
+`create-admin` pyta o hasło (min. 12 znaków). Potem otwórz `https://<twoja domena>` i zaloguj
+się. Kolejne konta zakłada się już w aplikacji: Panel administratora → Użytkownicy.
+
+Wartości w `.env`:
+
+- `POSTGRES_PASSWORD`: same litery i cyfry, np. wynik `openssl rand -hex 24`.
+- `SETTINGS_ENCRYPTION_KEY`: wynik `openssl rand -base64 32`. Zapisz go też w menedżerze
+  haseł szkoły. Szyfruje klucze API wpisane w panelu; bez niego po przeniesieniu bazy trzeba
+  je wpisać od nowa.
+- `DRY_RUN=true` zostaw. Wysyłkę włącza się w panelu (punkt 3).
+
+## 3. Ustawienie wysyłki
+
+Po starcie aplikacja jest w **trybie testowym**: nic nie trafia do odbiorców. Kolejność:
+
+1. Panel administratora → **Ustawienia wysyłki**. Wybierz SendGrid dla e-maili i SMSAPI dla
+   SMS-ów, wpisz klucze API i nadawcę.
+2. Wyślij wiadomość testową z tej samej strony (w trybie testowym nic nie wychodzi).
+3. Ustaw webhooki operatorów, żeby historia pokazywała doręczenia:
+   - SendGrid → Settings → Mail Settings → Event Webhook: adres
+     `https://<domena>/providers/email/events`, włącz podpisywanie i wklej klucz publiczny
+     w panelu (pole „Klucz publiczny webhooka zdarzeń SendGrid”).
+   - SMSAPI → adres callbacku: `https://<domena>/providers/sms/dlr/<token>`, gdzie `<token>`
+     to wartość z pola „Token raportów doręczeń SMSAPI” w panelu (wymyśl długi losowy ciąg, np. `openssl rand -hex 24`).
+4. **Prawdziwą wysyłkę włączasz dopiero za zgodą opiekuna projektu** (`description.md`):
+   kafelek „Prawdziwa wysyłka”, zapis, wpisanie `WYSYŁAJ` w okienku.
+
+Serwer pokazowy albo testowy, na którym nikt nie może włączyć wysyłki: w `.env` ustaw
+`DRY_RUN_LOCK=true` i zrób `docker compose up -d`.
+
+## 4. Kopie zapasowe
+
+```bash
+cd /srv/doyousend/deploy
+./backup.sh                      # zrzut bazy + klucz, do deploy/backups/
+```
+
+Skrypt zostawia 14 ostatnich kopii (`KEEP=30 ./backup.sh` zmienia liczbę). Codziennie o 2:00
+z crona (`crontab -e`):
+
+```
+0 2 * * * cd /srv/doyousend/deploy && ./backup.sh >> backups/backup.log 2>&1
+```
+
+Kopie trzymaj **także poza serwerem** (np. `rsync` na dysk szkoły). Zrzut zawiera dane
+kontaktowe rodziców i uczniów, więc to miejsce też musi być chronione.
+
+Odtwarzanie (nadpisuje obecne dane, pyta o potwierdzenie słowem `ODTWORZ`):
+
+```bash
+./restore.sh backups/doyousend_2026-11-27_020000.dump
+```
+
+Na nowym serwerze najpierw zrób punkt 2 z tym samym `SETTINGS_ENCRYPTION_KEY`, a potem
+odtwórz. Jeśli klucz był w pliku, a nie w `.env`, skopiuj go przed odtworzeniem:
+`docker compose cp backups/settings_<data>.key api:/data/settings.key && docker compose restart api`.
+
+## 5. Aktualizacja
+
+```bash
+cd /srv/doyousend/deploy
+./backup.sh
+git pull
+docker compose up -d --build --wait
+```
+
+Migracje bazy wykonają się same (usługa `migrate`). Gdy coś pójdzie nie tak, wróć do
+poprzedniej wersji (`git checkout <poprzedni commit>`, znów `up -d --build --wait`). Jeśli
+nowa wersja zmieniła bazę, odtwórz też kopię sprzed aktualizacji.
+
+## 6. Gdy coś nie działa
+
+```bash
+docker compose ps                 # wszystko powinno być "healthy" (migrate: "exited (0)")
+docker compose logs -f api        # błędy wysyłki i operatorów
+docker compose logs caddy         # problemy z certyfikatem
+```
+
+- **Brak certyfikatu / błąd HTTPS:** zwykle rekord DNS nie wskazuje jeszcze na serwer albo
+  port 80 jest zablokowany. Popraw i zrób `docker compose restart caddy`.
+- **„Cross-site POST form submissions are forbidden”:** adres w przeglądarce różni się od
+  `DOMAIN` (np. wchodzisz przez `www.`). Wejdź przez adres z `.env` albo ustaw `PUBLIC_URL`.
+- **Nie można się zalogować po HTTP:** to celowe, ciasteczko sesji działa tylko po HTTPS.
+
+## 7. Za istniejącym serwerem proxy
+
+Jeśli szkoła ma już nginx albo inny serwer z certyfikatem, pomiń Caddy: utwórz
+`deploy/compose.override.yml`
+
+```yaml
+services:
+  caddy:
+    profiles: ["off"]      # nie uruchamiaj
+  web:
+    ports: ["127.0.0.1:3000:3000"]
+  api:
+    ports: ["127.0.0.1:8080:8080"]
+```
+
+i skieruj w swoim proxy `/providers/` na `127.0.0.1:8080`, a resztę na `127.0.0.1:3000`.
+`DOMAIN` zostaw ustawione: z niego powstaje adres, który sprawdza interfejs.
