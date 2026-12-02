@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { PageProps } from './$types';
+	import Icon from '$lib/components/Icon.svelte';
 	import { plural } from '$lib/format/text';
 	import {
 		actionText,
@@ -20,29 +21,57 @@
 	const activeUsers = $derived(data.users?.filter((u) => !u.disabled) ?? []);
 	const admins = $derived(activeUsers.filter((u) => u.role === 'admin').length);
 	const checks = $derived(data.config ? setupChecks(data.config) : []);
+	const smsTest = $derived(data.config?.sms.provider === 'fake');
+	const lowPoints = $derived(
+		!!data.profile && !smsTest && data.profile.points < LOW_POINTS_THRESHOLD
+	);
+	const emailTest = $derived(
+		data.emailProfile?.provider === 'mailpit' || data.config?.email.provider === 'mailpit'
+	);
+	const lowCredits = $derived(
+		data.emailProfile?.remainCredits !== undefined &&
+			data.emailProfile.remainCredits < LOW_EMAIL_CREDITS_THRESHOLD
+	);
 </script>
 
 <svelte:head>
 	<title>Panel administratora — DoYouSend</title>
 </svelte:head>
 
-<h1>Panel administratora</h1>
-
-<nav class="months" aria-label="Miesiąc statystyk">
-	<a href="?miesiac={data.month.previous}">← Poprzedni miesiąc</a>
-	<strong>{data.month.label}</strong>
-	{#if data.month.next}
-		<a href="?miesiac={data.month.next}">Następny miesiąc →</a>
-		<a href="/admin">Bieżący</a>
-	{/if}
-</nav>
+<div class="page-head">
+	<div>
+		<h1>Panel administratora</h1>
+		<p class="lead">Wysyłki w wybranym miesiącu, stan kont u operatorów i konfiguracja</p>
+	</div>
+	<nav class="months" aria-label="Miesiąc statystyk">
+		<a href="?miesiac={data.month.previous}" class="step" title="Poprzedni miesiąc">
+			<Icon name="chevron-left" />
+			<span class="visually-hidden">Poprzedni miesiąc</span>
+		</a>
+		<strong class="label">{data.month.label}</strong>
+		{#if data.month.next}
+			<a href="?miesiac={data.month.next}" class="step" title="Następny miesiąc">
+				<Icon name="chevron-right" />
+				<span class="visually-hidden">Następny miesiąc</span>
+			</a>
+		{:else}
+			<span class="step off" aria-hidden="true"><Icon name="chevron-right" /></span>
+		{/if}
+		{#if data.month.next}
+			<a href="/admin" class="today">Bieżący</a>
+		{/if}
+	</nav>
+</div>
 
 <div class="grid">
-	<section class="card" aria-labelledby="sms-heading">
-		<h2 id="sms-heading">SMS-y — {data.month.label}</h2>
+	<section class="card wide" aria-labelledby="sms-heading">
+		<header class="card-head">
+			<h2 id="sms-heading"><Icon name="smartphone" /> SMS-y</h2>
+			<span class="hint">{data.month.label}</span>
+		</header>
 		{#if data.usage}
 			<p class="big">{plnText(data.usage.billedCostMilli)}</p>
-			<p class="sub">koszt wysłanych SMS-ów (naliczany przez operatora)</p>
+			<p class="sub">koszt wysłanych SMS-ów, naliczany przez operatora</p>
 			{#if (data.usage.simulatedMessages ?? 0) > 0}
 				<p class="sub">
 					W tym {data.usage.simulatedMessages}
@@ -50,77 +79,84 @@
 					nie wyszło do operatora, więc nie ma kosztu.
 				</p>
 			{/if}
-			<dl>
-				<dt>Wiadomości SMS (części)</dt>
-				<dd>{data.usage.totalMessages} ({data.usage.totalParts})</dd>
-				<dt>Wysłane, bez raportu</dt>
-				<dd>{data.usage.sentMessages} ({data.usage.sentParts})</dd>
-				<dt>Doręczone</dt>
-				<dd>{data.usage.deliveredMessages} ({data.usage.deliveredParts})</dd>
-				<dt>Nieudane</dt>
-				<dd>{data.usage.failedMessages} ({data.usage.failedParts})</dd>
-				<dt>W trakcie</dt>
-				<dd>{data.usage.inFlightMessages} ({data.usage.inFlightParts})</dd>
-				<dt>Koszt zaplanowany</dt>
-				<dd>{plnText(data.usage.plannedCostMilli)}</dd>
-				<dt>Koszt doręczonych</dt>
-				<dd>{plnText(data.usage.deliveredCostMilli)}</dd>
-				<dt>Cena za część</dt>
-				<dd>{plnText(data.usage.pricePerPartMilli)}</dd>
+			<dl class="stats">
+				<div>
+					<dt>Wiadomości (części)</dt>
+					<dd>{data.usage.totalMessages} ({data.usage.totalParts})</dd>
+				</div>
+				<div>
+					<dt>Doręczone</dt>
+					<dd>{data.usage.deliveredMessages} ({data.usage.deliveredParts})</dd>
+				</div>
+				<div>
+					<dt>Wysłane, bez raportu</dt>
+					<dd>{data.usage.sentMessages} ({data.usage.sentParts})</dd>
+				</div>
+				<div>
+					<dt>Nieudane</dt>
+					<dd class:bad={data.usage.failedMessages > 0}>
+						{data.usage.failedMessages} ({data.usage.failedParts})
+					</dd>
+				</div>
+				<div>
+					<dt>W trakcie</dt>
+					<dd>{data.usage.inFlightMessages} ({data.usage.inFlightParts})</dd>
+				</div>
+				<div>
+					<dt>Koszt zaplanowany</dt>
+					<dd>{plnText(data.usage.plannedCostMilli)}</dd>
+				</div>
+				<div>
+					<dt>Koszt doręczonych</dt>
+					<dd>{plnText(data.usage.deliveredCostMilli)}</dd>
+				</div>
+				<div>
+					<dt>Cena za część</dt>
+					<dd>{plnText(data.usage.pricePerPartMilli)}</dd>
+				</div>
 			</dl>
 		{:else}
 			<p class="error" role="alert">Nie udało się wczytać statystyk SMS.</p>
 		{/if}
 
 		{#if data.profile}
-			<hr class="divider" />
 			<div class="profile-box">
 				<div class="profile-header">
-					<strong
-						>Stan konta SMSAPI {#if data.config?.sms.provider === 'fake'}<span class="badge-test"
-								>(tryb testowy)</span
-							>{/if}</strong
-					>
-					{#if data.config?.sms.provider !== 'fake' && data.profile.points < LOW_POINTS_THRESHOLD}
-						<span class="badge-warn" title="Niski stan punktów SMSAPI — doładuj konto"
-							>Niski stan</span
+					<strong>Stan konta SMSAPI</strong>
+					{#if smsTest}<span class="hint">tryb testowy</span>{/if}
+					{#if lowPoints}
+						<span class="badge warning" title="Niski stan punktów SMSAPI — doładuj konto"
+							><span class="dot"></span>Niski stan</span
 						>
 					{/if}
 				</div>
-				<dl>
+				<dl class="pairs">
 					<dt>Dostępne punkty</dt>
-					<dd
-						class={data.config?.sms.provider !== 'fake' &&
-						data.profile.points < LOW_POINTS_THRESHOLD
-							? 'points-low'
-							: 'points-ok'}
-					>
-						{pointsText(data.profile.points)}
-					</dd>
+					<dd class:bad={lowPoints}>{pointsText(data.profile.points)}</dd>
 					<dt>Konto / profil</dt>
 					<dd>{data.profile.name} ({data.profile.userType})</dd>
 				</dl>
 			</div>
 		{:else if data.config?.sms.provider === 'smsapi' && !data.config?.dryRun}
-			<hr class="divider" />
 			<p class="error" role="alert">Nie udało się wczytać stanu konta SMSAPI.</p>
 		{/if}
 	</section>
 
 	<section class="card" aria-labelledby="email-heading">
-		<h2 id="email-heading">E-maile — {data.month.label}</h2>
+		<header class="card-head">
+			<h2 id="email-heading"><Icon name="mail" /> E-maile</h2>
+			<span class="hint">{data.month.label}</span>
+		</header>
 		{#if data.emailStats}
 			<p class="big">{data.emailStats.totalMessages}</p>
 			<p class="sub">wysłanych wiadomości e-mail w tym miesiącu</p>
-			<dl>
-				<dt>Wiadomości e-mail</dt>
-				<dd>{data.emailStats.totalMessages}</dd>
+			<dl class="pairs">
 				<dt>Doręczone</dt>
 				<dd>{data.emailStats.deliveredMessages}</dd>
 				<dt>Wysłane</dt>
 				<dd>{data.emailStats.sentMessages}</dd>
 				<dt>Nieudane</dt>
-				<dd>{data.emailStats.failedMessages}</dd>
+				<dd class:bad={data.emailStats.failedMessages > 0}>{data.emailStats.failedMessages}</dd>
 				<dt>W trakcie</dt>
 				<dd>{data.emailStats.inFlightMessages}</dd>
 			</dl>
@@ -129,31 +165,24 @@
 		{/if}
 
 		{#if data.emailProfile}
-			<hr class="divider" />
 			<div class="profile-box">
 				<div class="profile-header">
 					<strong
 						>Stan konta {data.emailProfile.provider === 'sendgrid'
 							? 'SendGrid'
-							: data.emailProfile.provider}
-						{#if data.emailProfile.provider === 'mailpit' || data.config?.email.provider === 'mailpit'}<span
-								class="badge-test">(tryb testowy)</span
-							>{/if}</strong
+							: data.emailProfile.provider}</strong
 					>
-					{#if data.emailProfile.remainCredits !== undefined && data.emailProfile.remainCredits < LOW_EMAIL_CREDITS_THRESHOLD}
-						<span class="badge-warn" title="Niski limit kredytów SendGrid — sprawdź stan konta"
-							>Niski limit</span
+					{#if emailTest}<span class="hint">tryb testowy</span>{/if}
+					{#if lowCredits}
+						<span class="badge warning" title="Niski limit kredytów SendGrid — sprawdź stan konta"
+							><span class="dot"></span>Niski limit</span
 						>
 					{/if}
 				</div>
-				<dl>
+				<dl class="pairs">
 					{#if data.emailProfile.remainCredits !== undefined}
 						<dt>Dostępne kredyty</dt>
-						<dd
-							class={data.emailProfile.remainCredits < LOW_EMAIL_CREDITS_THRESHOLD
-								? 'points-low'
-								: 'points-ok'}
-						>
+						<dd class:bad={lowCredits}>
 							{creditsText(data.emailProfile.remainCredits, data.emailProfile.totalCredits)}
 						</dd>
 					{/if}
@@ -174,69 +203,98 @@
 					{/if}
 					{#if data.emailProfile.provider === 'mailpit'}
 						<dt>Tryb</dt>
-						<dd>Lokalna skrzynka Mailpit (brak limitów)</dd>
+						<dd>Lokalna skrzynka Mailpit, bez limitów</dd>
 					{/if}
 				</dl>
 			</div>
 		{:else if data.config?.email.provider === 'sendgrid' && !data.config?.dryRun}
-			<hr class="divider" />
 			<p class="error" role="alert">Nie udało się wczytać stanu konta SendGrid.</p>
 		{/if}
 	</section>
 
 	<section class="card" aria-labelledby="setup-heading">
-		<h2 id="setup-heading">Konfiguracja wysyłki</h2>
+		<header class="card-head">
+			<h2 id="setup-heading"><Icon name="sliders" /> Konfiguracja wysyłki</h2>
+		</header>
 		{#if data.config}
 			<ul class="checks">
 				{#each checks as check (check.text)}
 					<li class={check.ok ? 'ok' : 'warn'}>
-						<span aria-hidden="true">{check.ok ? '✓' : '!'}</span>
-						{check.text}
+						<Icon name={check.ok ? 'check-circle' : 'alert-triangle'} />
+						<span>{check.text}</span>
 					</li>
 				{/each}
 			</ul>
-			<dl>
+			<dl class="pairs">
 				<dt>Nadawca e-mail</dt>
 				<dd>{data.config.email.from}</dd>
 				<dt>Nadawca SMS</dt>
 				<dd>{data.config.sms.senderName}</dd>
 			</dl>
-			<p class="sub">
-				<a href="/admin/ustawienia">Zmień ustawienia wysyłki →</a><br />
-				<a href="/admin/nadawcy">Nadawcy e-maili →</a><br />
-				Podłączenie prawdziwej bramki wymaga zgody opiekuna projektu.
-			</p>
+			<ul class="links">
+				<li>
+					<a href="/admin/ustawienia">Ustawienia wysyłki <Icon name="arrow-right" size={14} /></a>
+				</li>
+				<li>
+					<a href="/admin/nadawcy">Nadawcy e-maili <Icon name="arrow-right" size={14} /></a>
+				</li>
+			</ul>
+			<p class="sub">Podłączenie prawdziwej bramki wymaga zgody opiekuna projektu.</p>
 		{:else}
 			<p class="error" role="alert">Nie udało się wczytać konfiguracji.</p>
 		{/if}
 	</section>
 
 	<section class="card" aria-labelledby="users-heading">
-		<h2 id="users-heading">Użytkownicy</h2>
+		<header class="card-head">
+			<h2 id="users-heading"><Icon name="user" /> Użytkownicy</h2>
+		</header>
 		{#if data.users}
 			<p class="big">{activeUsers.length}</p>
 			<p class="sub">
 				aktywnych kont, w tym {admins}
 				{admins === 1 ? 'administrator' : 'administratorów'}
 			</p>
-			<p><a href="/admin/uzytkownicy">Zarządzaj użytkownikami →</a></p>
+			<ul class="links">
+				<li>
+					<a href="/admin/uzytkownicy"
+						>Zarządzaj użytkownikami <Icon name="arrow-right" size={14} /></a
+					>
+				</li>
+			</ul>
 		{:else}
 			<p class="error" role="alert">Nie udało się wczytać listy użytkowników.</p>
 		{/if}
 	</section>
 
 	<section class="card" aria-labelledby="data-heading">
-		<h2 id="data-heading">Dane odbiorców</h2>
-		<ul class="links">
-			<li><a href="/odbiorcy">Odbiorcy</a> — lista, dodawanie i poprawianie danych</li>
-			<li><a href="/odbiorcy/import">Import</a> — z pliku CSV/XLSX albo z Notion</li>
-			<li><a href="/grupy">Grupy</a> — grupy własne i systemowe</li>
+		<header class="card-head">
+			<h2 id="data-heading"><Icon name="users" /> Dane odbiorców</h2>
+		</header>
+		<ul class="links described">
+			<li>
+				<a href="/odbiorcy">Odbiorcy <Icon name="arrow-right" size={14} /></a>
+				<span>lista, dodawanie i poprawianie danych</span>
+			</li>
+			<li>
+				<a href="/odbiorcy/import">Import <Icon name="arrow-right" size={14} /></a>
+				<span>z pliku CSV/XLSX albo z Notion</span>
+			</li>
+			<li>
+				<a href="/grupy">Grupy <Icon name="arrow-right" size={14} /></a>
+				<span>grupy własne i systemowe</span>
+			</li>
 		</ul>
 	</section>
 </div>
 
 <section aria-labelledby="audit-heading">
-	<h2 id="audit-heading">Ostatnie zdarzenia</h2>
+	<div class="section-head">
+		<h2 id="audit-heading">Ostatnie zdarzenia</h2>
+		<a href="/admin/dziennik" class="button small"
+			><Icon name="file-text" /> Cały dziennik zdarzeń</a
+		>
+	</div>
 	{#if data.audit && data.audit.items.length > 0}
 		<table>
 			<thead>
@@ -245,7 +303,7 @@
 			<tbody>
 				{#each data.audit.items as entry (entry.id)}
 					<tr>
-						<td>{dateTimeText(entry.createdAt)}</td>
+						<td class="when">{dateTimeText(entry.createdAt)}</td>
 						<td>{actorText(entry)}</td>
 						<td>
 							{#if entityHref(entry)}
@@ -253,117 +311,235 @@
 							{:else}
 								{actionText(entry.action)}
 							{/if}
-							{#if detailsText(entry)}<br /><small class="sub">{detailsText(entry)}</small>{/if}
+							{#if detailsText(entry)}<small class="details">{detailsText(entry)}</small>{/if}
 						</td>
 					</tr>
 				{/each}
 			</tbody>
 		</table>
-		<p><a href="/admin/dziennik">Cały dziennik zdarzeń →</a></p>
 	{:else if data.audit}
-		<p>Brak zdarzeń.</p>
+		<div class="empty"><p>Brak zdarzeń</p></div>
 	{:else}
 		<p class="error" role="alert">Nie udało się wczytać dziennika.</p>
 	{/if}
 </section>
 
 <style>
+	.months {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		padding: var(--space-1);
+		background: var(--color-surface-muted);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius);
+	}
+	.months .label {
+		min-width: 9rem;
+		text-align: center;
+		font-weight: 500;
+		font-size: var(--text-sm);
+	}
+	.step {
+		display: grid;
+		place-items: center;
+		width: 2rem;
+		height: 2rem;
+		border-radius: var(--radius-sm);
+		color: var(--color-text-muted);
+		transition:
+			background-color var(--dur-fast) var(--ease),
+			color var(--dur-fast) var(--ease);
+	}
+	a.step:hover {
+		background: var(--color-surface);
+		color: var(--color-text);
+	}
+	.step.off {
+		opacity: 0.35;
+	}
+	.today {
+		padding: 0 var(--space-3);
+		font-size: var(--text-sm);
+		font-weight: 500;
+		text-decoration: none;
+	}
+
 	.grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
-		gap: 1rem;
-		margin-bottom: 2rem;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: var(--space-4);
+		margin-bottom: var(--space-6);
 	}
-	.months {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.5rem 1rem;
-		margin-bottom: 1rem;
+	.wide {
+		grid-column: span 2;
+	}
+	@media (max-width: 64rem) {
+		.grid {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+	@media (max-width: 40rem) {
+		.grid {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.wide {
+			grid-column: auto;
+		}
 	}
 	.card {
-		margin-bottom: 0;
+		margin: 0;
+		display: flex;
+		flex-direction: column;
 	}
-	.card h2 {
-		margin-top: 0;
-		font-size: 1.1rem;
+	.card-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: var(--space-2);
+		margin-bottom: var(--space-3);
+	}
+	.card-head h2 {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		margin: 0;
+		font-size: var(--text-base);
+		font-weight: 500;
+		color: var(--color-text-muted);
 	}
 	.big {
-		font-size: 2rem;
-		font-weight: 700;
+		font-size: var(--text-3xl);
+		font-weight: 600;
+		line-height: 1.1;
+		letter-spacing: -0.02em;
 		margin: 0;
 		font-variant-numeric: tabular-nums;
 	}
 	.sub {
 		color: var(--color-text-muted);
-		font-size: 0.9em;
-		margin-top: 0.25rem;
+		font-size: var(--text-sm);
+		margin: var(--space-1) 0 0;
 	}
-	dl {
+	.stats {
 		display: grid;
-		grid-template-columns: auto auto;
-		gap: 0.25rem 1rem;
+		grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+		gap: var(--space-3) var(--space-4);
+		margin: var(--space-5) 0 0;
+		padding-top: var(--space-4);
+		border-top: 1px solid var(--color-border);
 	}
-	dd {
+	.stats dt {
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+	.stats dd {
+		margin: 0;
+		font-weight: 500;
+	}
+	.pairs {
+		display: grid;
+		grid-template-columns: minmax(0, auto) minmax(0, auto);
+		gap: var(--space-1) var(--space-4);
+		margin: var(--space-4) 0 0;
+		font-size: var(--text-sm);
+	}
+	.pairs dt {
+		color: var(--color-text-muted);
+	}
+	.pairs dd {
 		margin: 0;
 		text-align: right;
-		font-variant-numeric: tabular-nums;
 		overflow-wrap: anywhere;
+	}
+	.bad {
+		color: var(--color-danger);
+	}
+	.profile-box {
+		margin-top: var(--space-4);
+		padding-top: var(--space-4);
+		border-top: 1px solid var(--color-border);
+	}
+	.profile-header {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
+	}
+	.profile-header .badge {
+		margin-left: auto;
+	}
+	.profile-box .pairs {
+		margin-top: var(--space-2);
 	}
 	.checks,
 	.links {
 		padding-left: 0;
 		list-style: none;
+		margin: 0;
 	}
 	.checks li {
-		margin: 0.35rem 0;
 		display: flex;
-		gap: 0.5rem;
+		gap: var(--space-2);
+		margin: 0 0 var(--space-2);
+		font-size: var(--text-sm);
 	}
-	.checks .ok span {
+	.checks li :global(svg) {
+		margin-top: 0.1875rem;
+	}
+	.checks .ok :global(svg) {
 		color: var(--color-success);
 	}
 	.checks .warn {
 		color: var(--color-warning);
 	}
+	.links {
+		margin-top: auto;
+		padding-top: var(--space-4);
+	}
 	.links li {
-		margin: 0.4rem 0;
+		margin: 0 0 var(--space-2);
 	}
-	.divider {
-		border: 0;
-		border-top: 1px solid var(--color-border);
-		margin: 1rem 0 0.75rem 0;
+	.links a {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		font-weight: 500;
+		text-decoration: none;
 	}
-	.profile-box {
-		font-size: 0.95em;
+	.links a:hover {
+		text-decoration: underline;
 	}
-	.profile-header {
+	.described {
+		margin-top: 0;
+		padding-top: 0;
+	}
+	.described li {
 		display: flex;
+		flex-direction: column;
+		margin-bottom: var(--space-3);
+	}
+	.described span {
+		color: var(--color-text-muted);
+		font-size: var(--text-sm);
+	}
+	.section-head {
+		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
-		margin-bottom: 0.5rem;
+		gap: var(--space-3);
+		margin-bottom: var(--space-3);
 	}
-	.badge-warn {
-		background: var(--color-warning-soft);
-		color: var(--color-warning);
-		border: 1px solid var(--color-warning-border);
-		border-radius: 4px;
-		font-size: 0.75rem;
-		font-weight: 600;
-		padding: 0.15rem 0.4rem;
+	.section-head h2 {
+		margin: 0;
 	}
-	.points-low {
-		color: var(--color-danger);
-		font-weight: 700;
-	}
-	.points-ok {
-		color: var(--color-success);
-		font-weight: 600;
-	}
-	.badge-test {
-		font-size: 0.8em;
-		font-weight: normal;
+	.when {
+		white-space: nowrap;
 		color: var(--color-text-muted);
-		margin-left: 0.25rem;
+	}
+	.details {
+		display: block;
+		color: var(--color-text-muted);
 	}
 </style>

@@ -1,0 +1,27 @@
+# Jedna domena dla calej aplikacji. Caddy sam pobiera i odnawia certyfikat.
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Webhooki operatorow (statusy SMSAPI i zdarzenia SendGrid) ida prosto do API.
+	handle /providers/* {
+		reverse_proxy api:8080
+	}
+
+	# Reszta, takze /api/*, przez SvelteKit (ten przekazuje /api do backendu).
+	handle {
+		reverse_proxy web:3000
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

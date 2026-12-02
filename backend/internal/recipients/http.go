@@ -127,6 +127,8 @@ type (
 		Phone     *string  `json:"phone"`
 		Type      Type     `json:"type"`
 		Classes   []string `json:"classes"`
+		// ContactPreference is "email", "sms" or null (no preference).
+		ContactPreference *string `json:"contactPreference"`
 	}
 	invalidRowJSON struct {
 		Row    int              `json:"row"`
@@ -153,12 +155,13 @@ func toReportJSON(rep ImportReport) reportJSON {
 	}
 	for _, v := range rep.Valid {
 		out.Valid = append(out.Valid, importedRowJSON{Row: v.Row, Recipient: importedRecipientJSON{
-			FirstName: v.Recipient.FirstName,
-			LastName:  v.Recipient.LastName,
-			Email:     nullable(v.Recipient.Email),
-			Phone:     nullable(v.Recipient.Phone),
-			Type:      v.Recipient.Type,
-			Classes:   nonNil(v.Recipient.Classes),
+			FirstName:         v.Recipient.FirstName,
+			LastName:          v.Recipient.LastName,
+			Email:             nullable(v.Recipient.Email),
+			Phone:             nullable(v.Recipient.Phone),
+			Type:              v.Recipient.Type,
+			Classes:           nonNil(v.Recipient.Classes),
+			ContactPreference: nullable(string(v.Recipient.ContactPreference)),
 		}})
 	}
 	for _, inv := range rep.Invalid {

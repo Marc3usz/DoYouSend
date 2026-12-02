@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import Icon from '$lib/components/Icon.svelte';
 
 	const titles: Record<number, string> = {
 		403: 'Brak dostępu',
@@ -26,35 +27,56 @@
 </svelte:head>
 
 <section class="card">
+	<span class="mark" aria-hidden="true">
+		<Icon name={status === 403 ? 'lock' : status === 404 ? 'search' : 'alert-triangle'} size={20} />
+	</span>
 	<p class="code">Błąd {status}</p>
 	<h1>{title}</h1>
-	{#if message}<p>{message}</p>{/if}
+	{#if message}<p class="message">{message}</p>{/if}
 	<p class="links">
 		<a href="/" class="button primary">Strona główna</a>
-		<button type="button" onclick={() => history.back()}>Wróć</button>
+		<button type="button" onclick={() => history.back()}><Icon name="arrow-left" /> Wróć</button>
 		{#if status >= 500}
-			<button type="button" onclick={() => location.reload()}>Odśwież</button>
+			<button type="button" onclick={() => location.reload()}
+				><Icon name="refresh" /> Odśwież</button
+			>
 		{/if}
 	</p>
 </section>
 
 <style>
 	section {
-		max-width: 36rem;
+		max-width: 32rem;
 		margin: var(--space-6) auto;
+		padding: var(--space-6);
+	}
+	.mark {
+		display: grid;
+		place-items: center;
+		width: 2.5rem;
+		height: 2.5rem;
+		margin-bottom: var(--space-4);
+		border-radius: 50%;
+		background: var(--color-surface-muted);
+		border: 1px solid var(--color-border);
+		color: var(--color-text-muted);
 	}
 	.code {
 		color: var(--color-text-muted);
 		font-size: var(--text-sm);
-		margin: 0;
+		font-variant-numeric: tabular-nums;
+		margin: 0 0 var(--space-1);
 	}
 	h1 {
-		margin-top: var(--space-1);
+		margin-bottom: var(--space-2);
+	}
+	.message {
+		color: var(--color-text-muted);
 	}
 	.links {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
-		margin: var(--space-4) 0 0;
+		gap: var(--space-2);
+		margin: var(--space-5) 0 0;
 	}
 </style>

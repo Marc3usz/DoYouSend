@@ -1,0 +1,105 @@
+# DoYouSend na serwerze: baza, migracje, API, UI i Caddy z automatycznym HTTPS.
+# Instrukcja krok po kroku: docs/wdrozenie.md. W skrocie (w katalogu deploy/):
+#   cp .env.example .env   # uzupelnij DOMAIN i POSTGRES_PASSWORD
+#   docker compose up -d --build --wait
+#   docker compose exec api create-admin -email ... -name "..."
+#
+# Roznice wzgledem docker-compose.yml (praca lokalna): brak Mailpita, baza nie jest
+# wystawiona na zewnatrz, haslo bazy z .env, cookie sesji tylko po HTTPS, restart
+# po awarii i po starcie serwera.
+name: doyousend-prod
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: doyousend
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?ustaw POSTGRES_PASSWORD w deploy/.env}
+      POSTGRES_DB: doyousend
+    volumes: ["dbdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U doyousend"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Jednorazowo stosuje brakujace migracje przy kazdym `up` i konczy prace.
+  migrate:
+    image: postgres:16-alpine
+    depends_on:
+      db: { condition: service_healthy }
+    working_dir: /work
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PSQL: psql -h db -v ON_ERROR_STOP=1 -U doyousend -d doyousend
+    volumes:
+      - ../scripts:/work/scripts:ro
+      - ../backend/migrations:/work/backend/migrations:ro
+    command: ["sh", "scripts/migrate.sh"]
+    restart: "no"
+
+  api:
+    build: ../backend
+    restart: unless-stopped
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    environment:
+      APP_ENV: production
+      API_PORT: "8080"
+      DATABASE_URL: postgres://doyousend:${POSTGRES_PASSWORD}@db:5432/doyousend?sslmode=disable
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      # Bezpiecznik: nic nie wychodzi do odbiorcow, dopoki administrator nie wlaczy
+      # prawdziwej wysylki w panelu (za zgoda opiekuna projektu).
+      DRY_RUN: ${DRY_RUN:-true}
+      DRY_RUN_LOCK: ${DRY_RUN_LOCK:-false}
+      # Pusty = klucz w pliku /data/settings.key na wolumenie apidata (backup.sh go kopiuje).
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:-}
+    volumes: ["apidata:/data"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+
+  web:
+    build: ../frontend
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+    environment:
+      PUBLIC_API_URL: http://api:8080
+      # Adres, pod ktorym ludzie otwieraja aplikacje; SvelteKit sprawdza go przy formularzach.
+      ORIGIN: ${PUBLIC_URL:-https://${DOMAIN}}
+      BODY_SIZE_LIMIT: 6M
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/login"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+
+  # Odwrotne proxy z certyfikatem Let's Encrypt (sam go pobiera i odnawia).
+  # Wymaga rekordu DNS domeny wskazujacego na ten serwer i wolnych portow 80/443.
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on:
+      web: { condition: service_healthy }
+    environment:
+      DOMAIN: ${DOMAIN:?ustaw DOMAIN w deploy/.env}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+
+volumes:
+  dbdata:
+  # Klucz szyfrujacy klucze API z panelu (ADR-0018). Bez niego klucze trzeba wpisac od nowa.
+  apidata:
+  # Certyfikaty HTTPS.
+  caddydata:
+  caddyconfig:

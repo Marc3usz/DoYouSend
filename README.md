@@ -46,7 +46,45 @@ Go 1.24+, Node 22+, Docker Desktop (running), GNU `make`, `git`. Check with `mak
   scripts are bash. Git for Windows has no `make` — install it with `choco install make`,
   `scoop install make` or `winget install ezwinports.make`. Start Docker Desktop before `make up`.
 
-## Getting started
+## Quick start: everything in Docker
+
+The whole app (Postgres, migrations, API, UI, Mailpit) in containers, no Go or Node needed:
+
+```bash
+make start                  # or: docker compose up -d --build --wait
+make seed                   # demo data (fictional only), optional
+make admin EMAIL=admin@example.test NAME="Administrator"   # first account; asks for the password
+```
+
+Open <http://localhost:3000> (another port: `WEB_PORT=8081` in `.env`); Mailpit is at
+<http://localhost:8025>. `make stop` stops it, the data stays in the `dbdata` volume. It starts
+with `DRY_RUN=true` and the fake SMS provider like the dev setup. Settings from your `.env` reach
+the API; the database and Mailpit addresses are set by `docker-compose.yml`. The key that encrypts
+API keys saved in the panel lives in the `apidata` volume; to share one key with `make dev-api`,
+set `SETTINGS_ENCRYPTION_KEY` in `.env`. After pulling new code run `make start` again: it
+rebuilds the images and applies new migrations.
+
+## Deploying to a server
+
+`deploy/` runs the same images on a Linux server behind Caddy, which gets and renews the HTTPS
+certificate on its own. No Mailpit, the database is not exposed, the session cookie is HTTPS-only
+and every container restarts after a crash or reboot:
+
+```bash
+cd deploy
+cp .env.example .env        # DOMAIN, POSTGRES_PASSWORD, SETTINGS_ENCRYPTION_KEY
+docker compose up -d --build --wait
+docker compose exec api create-admin -email admin@example.test -name "Administrator"
+./backup.sh                 # database dump + settings key into deploy/backups/
+```
+
+It starts with `DRY_RUN=true`; real sending is switched on in the panel, with the project
+supervisor's approval. DNS, webhooks, backups, updates and running behind an existing proxy:
+[`docs/wdrozenie.md`](docs/wdrozenie.md).
+
+## Getting started (development)
+
+For work on the code with live reload, run only the database and Mailpit in Docker:
 
 ```bash
 git clone https://github.com/Marc3usz/DoYouSend.git   # or git@github.com:… with an SSH key
@@ -54,7 +92,7 @@ cd DoYouSend
 cp .env.example .env        # works as is for local development; .env never goes into the repo
 make doctor                 # checks the tools, Docker and .env
 make install                # frontend dependencies (npm ci); dev-web also does this on its own
-make up                     # Postgres + Mailpit in containers (waits until ready)
+make up                     # only Postgres + Mailpit in containers (waits until ready)
 make migrate                # database schema
 make seed                   # demo data (fictional only)
 make create-admin EMAIL=admin@example.test NAME="Administrator"   # password for the admin account (asked in the terminal)
@@ -145,6 +183,7 @@ The documents below are in Polish.
 | [`docs/architektura.md`](docs/architektura.md) | layers, delivery flow, statuses |
 | [`docs/model-danych.md`](docs/model-danych.md) | tables, columns and the constraints behind the requirements |
 | [`docs/bezpieczenstwo.md`](docs/bezpieczenstwo.md) | secrets, test data, permissions |
+| [`docs/wdrozenie.md`](docs/wdrozenie.md) | running it on a server: HTTPS, backups, updates |
 | [`docs/integracje.md`](docs/integracje.md) | e-mail (Mailpit/SendGrid), SMS (Fake/SMSAPI), panel settings and Notion import |
 | [`docs/api/openapi.yaml`](docs/api/openapi.yaml) | backend ↔ frontend API contract |
 | [`docs/adr/`](docs/adr/) | archive of past architecture decision records (no new ADRs are written) |
@@ -160,6 +199,7 @@ make build             # API binary (backend/bin/api) and the frontend build
 make import-notion     # recipients from Notion: report only; ARGS=-apply saves (ADR-0017)
 make fmt               # formatting
 make down              # stop the containers
+make start / make stop # the whole app in Docker (see Quick start)
 ```
 
 CI runs `make check`'s steps plus `go build`, `go test -race`, the integration tests on a Postgres

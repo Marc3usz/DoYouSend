@@ -30,8 +30,10 @@ wartością zapasową.
 ## Przepływ wysyłki
 
 1. **Kompozycja** (frontend `wiadomosci/`, `messaging`) — użytkownik wybiera odbiorców i grupy,
-   kanały (oba, tylko e-mail albo tylko SMS; ADR-0019), wpisuje temat e-maila i jedną wspólną
-   treść.
+   kanały (oba, tylko e-mail albo tylko SMS; ADR-0019) albo wysyłkę wedle preferencji odbiorców
+   (wtedy wybrane kanały są drogą zapasową dla osób bez preferencji; reguła w
+   `recipients.TargetChannels`, wspólna dla podglądu i planu wysyłki), wpisuje temat e-maila
+   i jedną wspólną treść — ta sama treść idzie każdym kanałem.
 2. **Rozwinięcie odbiorców** (`groups.Resolve`) — z wybranych grup i osób powstaje lista
    bez duplikatów; osoby bez kompletu danych są oznaczone. Wysyłający może poprawić dane albo
    wykluczyć osobę z wysyłki (ADR-0013).
@@ -56,10 +58,53 @@ wartością zapasową.
 
 ## Statusy
 
-- Kanał (per odbiorca, per kanał): `pending` -> `sending` -> `sent` -> `delivered`, albo `failed`.
-- Wsad: `running` -> `done` | `done_with_errors`. Typ `batch_status` w bazie zna też `draft`,
-  `scheduled` i `cancelled`, ale MVP ich nie używa — wysyłka startuje od razu po
-  potwierdzeniu (ADR-0015).
+Każda z poniższych maszyn stanów ma jedno miejsce w kodzie, które definiuje dozwolone
+przejścia. Zapytania SQL budują swoje warunki z tej samej definicji, więc Go i baza nie
+mogą się rozjechać.
+
+**Dostawa** (per odbiorca, per kanał) — `backend/internal/providers/lifecycle.go`:
+
+```
+pending ──> sending ──> sent ──> delivered
+   └───────────┴──────────┴────> failed
+```
+
+Status idzie tylko do przodu i może przeskoczyć krok (np. raport „delivered” dla dostawy
+zapisanej jeszcze jako `sending`). `delivered` i `failed` są końcowe. Spóźniony albo
+powtórzony raport nic nie zmienia. Tę samą regułę ma trigger z migracji 0007; test
+`TestMigrationTriggerMatchesLifecycle` pilnuje, żeby się zgadzały. Zmiana przejść wymaga
+nowej migracji z nowym triggerem.
+
+**Jedna próba wysłania** — `backend/internal/delivery/attempt.go`: po błędzie operatora
+wysyłka albo czeka i próbuje znowu (błąd przejściowy, są jeszcze próby), albo kończy dostawę
+jako `failed`, a przy limicie zapytań (`Retry-After`) wstrzymuje cały kanał. Przerwanie w trakcie
+wywołania zostawia `sending`: operator mógł już przyjąć wiadomość, więc nie wysyłamy jej drugi raz.
+
+**Wsad** — `backend/internal/delivery/status.go`:
+
+```
+create ──> running ──(wszystkie dostawy rozstrzygnięte)──> done | done_with_errors
+           running <──(ponowna wysyłka nieudanych)──────── done | done_with_errors
+                                                            done ──(spóźniony błąd)──> done_with_errors
+```
+
+Typ `batch_status` w bazie zna też `draft`, `scheduled` i `cancelled`, ale żadna ścieżka
+w kodzie ich nie ustawia — wysyłka startuje od razu po potwierdzeniu (ADR-0015) — i takich
+wsadów nie da się ponowić.
+
+**Co ponawia „Wyślij ponownie”** — `RetryClassOf` w `backend/internal/delivery/dispatch.go`
+(to samo w SQL-u `PGStore.ResetFailedDeliveries`): błędy, po których wiadomość na pewno nie
+wyszła, tak; błędy o nieznanym wyniku tylko na wyraźną prośbę (możliwy duplikat); treść,
+której nie da się wypełnić, i SMS ponad limit części nigdy.
+
+**Nadawca i domena** (`iam`, `senders`): `pending` -> `verified`/`valid`, a `missing`, gdy
+operator ich już nie zna. Zweryfikowany nadawca zostaje zweryfikowany; domena może wrócić do
+`pending`, gdy ktoś usunie rekordy DNS.
+
+**Wysyłka na niby**: identyfikatory wiadomości zaczynające się od `dryrun-` (DRY_RUN),
+`fake-sms-` (testowa bramka) i `smsapi-test-` (tryb testowy SMSAPI) oznaczają wiadomość, która
+do nikogo nie trafiła. Historia pokazuje je jako „Tryb testowy: nie wysłano”, a statystyki
+kosztów SMS ich nie liczą (`providers.Simulated` / `SimulatedSQL`).
 
 Statusy obu kanałów są niezależne. Odbiorca, do którego poszedł tylko jeden kanał,
 ma `batch_recipients.is_partial = true`.

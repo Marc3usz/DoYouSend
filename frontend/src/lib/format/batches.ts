@@ -22,11 +22,59 @@ export const channelModeLabels: Record<ChannelMode, string> = {
 	sms: 'Tylko SMS'
 };
 
+/** The channel choice inside a sentence: "pozostali: tylko e-mail", "e-mail i SMS". */
+export const channelModeInline: Record<ChannelMode, string> = {
+	both: 'e-mail i SMS',
+	email: 'tylko e-mail',
+	sms: 'tylko SMS'
+};
+
+/**
+ * What the channel choice of a batch was, for the history. A batch sent
+ * according to preferences names its backup route too.
+ */
+export function batchModeText(batch: {
+	channels?: readonly Channel[] | null;
+	respectPreferences?: boolean;
+}): string {
+	const mode = channelModeOf(batch.channels);
+	return batch.respectPreferences
+		? `Wedle preferencji (pozostali: ${channelModeInline[mode]})`
+		: channelModeLabels[mode];
+}
+
+/**
+ * The channels meant for one recipient, before checking which work. Mirrors
+ * recipients.TargetChannels in the backend, which decides for real; the
+ * composer uses it only to list people whose data is missing.
+ *
+ * Without respectPreferences everyone gets fallback. With it, someone who
+ * prefers a channel gets only that one, or the other one when theirs does not
+ * work; people without a preference get fallback (the backup route).
+ */
+export function targetChannels(
+	preference: Channel | null | undefined,
+	working: readonly Channel[],
+	fallback: readonly Channel[],
+	respectPreferences: boolean
+): Channel[] {
+	const backup: Channel[] = (['email', 'sms'] as const).filter(
+		(c) => fallback.length === 0 || fallback.includes(c)
+	);
+	if (!respectPreferences || !preference) return backup;
+	if (working.includes(preference)) return [preference];
+	const other: Channel = preference === 'email' ? 'sms' : 'email';
+	return working.includes(other) ? [other] : [preference];
+}
+
 /** Whether a batch used the channel at all. */
 export function usesChannel(
 	channels: readonly Channel[] | undefined | null,
-	channel: Channel
+	channel: Channel,
+	respectPreferences = false
 ): boolean {
+	// Following preferences, anyone may have got either channel.
+	if (respectPreferences) return true;
 	const mode = channelModeOf(channels);
 	return mode === 'both' || mode === channel;
 }

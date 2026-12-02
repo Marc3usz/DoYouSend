@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from '$lib/components/Icon.svelte';
 	import type { PageProps } from './$types';
 	import {
 		actionText,
@@ -30,12 +31,16 @@
 	<title>Dziennik zdarzeń — DoYouSend</title>
 </svelte:head>
 
-<p><a href="/admin">← Panel administratora</a></p>
-<h1>Dziennik zdarzeń</h1>
-<p class="lead">
-	Kto się logował, kto zakładał i zmieniał konta oraz kto zatwierdził i uruchomił każdą wysyłkę.
-	Wpisów nie da się zmienić ani usunąć z panelu.
-</p>
+<a class="back" href="/admin"><Icon name="arrow-left" /> Panel administratora</a>
+<div class="page-head">
+	<div>
+		<h1>Dziennik zdarzeń</h1>
+		<p class="lead">
+			Kto się logował, kto zakładał i zmieniał konta oraz kto zatwierdził i uruchomił każdą wysyłkę.
+			Wpisów nie da się zmienić ani usunąć z panelu.
+		</p>
+	</div>
+</div>
 
 <form method="GET" class="filters" aria-label="Filtry dziennika">
 	<label>
@@ -66,8 +71,8 @@
 		Do
 		<input type="date" name="do" value={data.filter.to} />
 	</label>
-	<button type="submit">Filtruj</button>
-	{#if filtered}<a href="/admin/dziennik">Wyczyść</a>{/if}
+	<button type="submit"><Icon name="search" /> Filtruj</button>
+	{#if filtered}<a class="button ghost" href="/admin/dziennik"><Icon name="x" /> Wyczyść</a>{/if}
 </form>
 
 {#if data.failed}
@@ -77,9 +82,12 @@
 			: 'Odśwież stronę.'}
 	</p>
 {:else if data.audit && data.audit.items.length === 0}
-	<p>{filtered ? 'Żadne zdarzenie nie pasuje do filtrów.' : 'Brak zdarzeń.'}</p>
+	<div class="empty">
+		<Icon name="file-text" size={24} />
+		<p>{filtered ? 'Żadne zdarzenie nie pasuje do filtrów' : 'Brak zdarzeń'}</p>
+	</div>
 {:else if data.audit}
-	<table>
+	<table class="stack">
 		<thead>
 			<tr>
 				<th scope="col">Kiedy</th>
@@ -91,16 +99,18 @@
 		<tbody>
 			{#each data.audit.items as entry (entry.id)}
 				<tr>
-					<td>{dateTimeText(entry.createdAt)}</td>
-					<td>{actorText(entry)}</td>
-					<td>
+					<td class="when" data-label="Kiedy">{dateTimeText(entry.createdAt)}</td>
+					<td data-label="Kto">{actorText(entry)}</td>
+					<td class="stack-lead event">
 						{#if entityHref(entry)}
 							<a href={entityHref(entry)}>{actionText(entry.action)}</a>
 						{:else}
 							{actionText(entry.action)}
 						{/if}
 					</td>
-					<td>{detailsText(entry)}</td>
+					<td class="details" data-label="Szczegóły" class:stack-hide={!detailsText(entry)}>
+						{detailsText(entry)}
+					</td>
 				</tr>
 			{/each}
 		</tbody>
@@ -108,29 +118,36 @@
 
 	{#if pages > 1}
 		<nav class="pager" aria-label="Strony dziennika">
-			{#if data.page > 1}<a href={pageHref(data.page - 1)}>← Nowsze</a>{/if}
+			{#if data.page > 1}
+				<a href={pageHref(data.page - 1)}><Icon name="chevron-left" /> Nowsze</a>
+			{:else}
+				<span class="spacer"></span>
+			{/if}
 			<span>Strona {data.page} z {pages}</span>
-			{#if data.page < pages}<a href={pageHref(data.page + 1)}>Starsze →</a>{/if}
+			{#if data.page < pages}
+				<a href={pageHref(data.page + 1)}>Starsze <Icon name="chevron-right" /></a>
+			{:else}
+				<span class="spacer"></span>
+			{/if}
 		</nav>
 	{/if}
 {/if}
 
 <style>
-	.filters {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.75rem;
-		align-items: end;
-		margin: 1rem 0;
+	.when {
+		white-space: nowrap;
+		color: var(--color-text-muted);
 	}
-	.filters label {
-		display: flex;
-		flex-direction: column;
-		font-size: 0.9rem;
+	.details {
+		color: var(--color-text-muted);
+		font-size: var(--text-sm);
 	}
-	.pager {
-		display: flex;
-		gap: 1rem;
-		margin-top: 1rem;
+	@media (max-width: 40rem) {
+		.event {
+			font-weight: 500;
+		}
+	}
+	.pager .spacer {
+		width: 6rem;
 	}
 </style>

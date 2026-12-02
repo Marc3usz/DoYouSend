@@ -1,3 +1,7 @@
+# Cala aplikacja jednym poleceniem: `make start` (albo `docker compose up -d --build`).
+# UI: http://localhost:3000, Mailpit: http://localhost:8025.
+# Praca nad kodem z live reloadem dalej idzie przez `make up` (tylko db + mailpit),
+# `make dev-api` i `make dev-web`.
 services:
   db:
     image: postgres:16-alpine
@@ -19,5 +23,59 @@ services:
     image: axllent/mailpit:v1.33.1
     ports: ["1025:1025", "8025:8025"]
 
+  # Jednorazowo stosuje brakujace migracje (ten sam skrypt co `make migrate`) i konczy prace.
+  migrate:
+    image: postgres:16-alpine
+    depends_on:
+      db: { condition: service_healthy }
+    working_dir: /work
+    environment:
+      PGPASSWORD: doyousend
+      PSQL: psql -h db -v ON_ERROR_STOP=1 -U doyousend -d doyousend
+    volumes:
+      - ./scripts:/work/scripts:ro
+      - ./backend/migrations:/work/backend/migrations:ro
+    command: ["sh", "scripts/migrate.sh"]
+    restart: "no"
+
+  api:
+    build: ./backend
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      mailpit: { condition: service_started }
+    # Twoj .env (jesli jest) daje ustawienia; adresy ponizej wygrywaja, bo w kontenerze
+    # baza i Mailpit sa pod nazwami uslug, a nie pod localhost.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: development
+      API_PORT: "8080"
+      DATABASE_URL: postgres://doyousend:doyousend@db:5432/doyousend?sslmode=disable
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SESSION_COOKIE_SECURE: "false"
+      DRY_RUN: ${DRY_RUN:-true}
+    volumes: ["apidata:/data"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    build: ./frontend
+    depends_on:
+      api: { condition: service_healthy }
+    environment:
+      PUBLIC_API_URL: http://api:8080
+      # Adres, pod ktorym otwierasz UI w przegladarce; SvelteKit sprawdza go przy formularzach.
+      ORIGIN: http://localhost:${WEB_PORT:-3000}
+      # Import odbiorcow przyjmuje pliki do 5 MB; domyslny limit SvelteKit to 512 KB.
+      BODY_SIZE_LIMIT: 6M
+    ports: ["${WEB_PORT:-3000}:3000"]
+
 volumes:
   dbdata:
+  # Klucz szyfrujacy klucze API zapisane w panelu (ADR-0018). Usuniecie wolumenu = trzeba je wpisac od nowa.
+  apidata:

@@ -58,32 +58,26 @@ func (c *PGDeliveryReportConsumer) ConsumeDeliveryReports(ctx context.Context, r
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Cast $1 to channel_status enum to prevent Postgres from inferring $1 as text due to string literals in IN.
-	const updateQuery = `
+	// Every query below moves a status only as the delivery lifecycle allows
+	// (lifecycle.go), so a late or repeated report changes nothing. $1 is cast to
+	// channel_status, or Postgres would infer text from the literals in IN.
+	updateQuery := `
 		UPDATE deliveries
 		SET status = $1::channel_status, error = $2, updated_at = now()
 		WHERE provider_message_id = $3
 		  AND channel = $4
-		  AND (
-		    (status = 'pending' AND $1::channel_status IN ('sending', 'sent', 'delivered', 'failed')) OR
-		    (status = 'sending' AND $1::channel_status IN ('sent', 'delivered', 'failed')) OR
-		    (status = 'sent'    AND $1::channel_status IN ('delivered', 'failed'))
-		  )
-	`
+		  AND ` + ForwardOnlySQL("status", "$1::channel_status")
 
-	const insertUnmatchedQuery = `
+	insertUnmatchedQuery := `
 		INSERT INTO unmatched_delivery_reports (provider_message_id, channel, status, error, created_at, updated_at)
 		VALUES ($1, $2, $3::channel_status, $4, now(), now())
 		ON CONFLICT (provider_message_id, channel) DO UPDATE
 		SET status = EXCLUDED.status,
 		    error = EXCLUDED.error,
 		    updated_at = now()
-		WHERE (unmatched_delivery_reports.status = 'pending' AND EXCLUDED.status IN ('sending', 'sent', 'delivered', 'failed'))
-		   OR (unmatched_delivery_reports.status = 'sending' AND EXCLUDED.status IN ('sent', 'delivered', 'failed'))
-		   OR (unmatched_delivery_reports.status = 'sent'    AND EXCLUDED.status IN ('delivered', 'failed'))
-	`
+		WHERE ` + ForwardOnlySQL("unmatched_delivery_reports.status", "EXCLUDED.status")
 
-	const resolveRaceQuery = `
+	resolveRaceQuery := `
 		WITH matched AS (
 			DELETE FROM unmatched_delivery_reports u
 			USING deliveries d
@@ -99,12 +93,7 @@ func (c *PGDeliveryReportConsumer) ConsumeDeliveryReports(ctx context.Context, r
 		    updated_at = now()
 		FROM matched m
 		WHERE d.id = m.delivery_id
-		  AND (
-		    (d.status = 'pending' AND m.status IN ('sending', 'sent', 'delivered', 'failed')) OR
-		    (d.status = 'sending' AND m.status IN ('sent', 'delivered', 'failed')) OR
-		    (d.status = 'sent'    AND m.status IN ('delivered', 'failed'))
-		  )
-	`
+		  AND ` + ForwardOnlySQL("d.status", "m.status")
 
 	var lockMsgIDs, lockChannels []string
 	seen := make(map[string]bool)

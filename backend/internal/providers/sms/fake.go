@@ -75,7 +75,7 @@ func (f *Fake) Send(ctx context.Context, msg providers.Message) (providers.Resul
 
 	f.mu.Lock()
 	f.counter++
-	id := fmt.Sprintf("fake-sms-%d", f.counter)
+	id := fmt.Sprintf("%s%d", providers.FakeSMSIDPrefix, f.counter)
 
 	if len(f.messages) >= f.maxMessages {
 		// Evict oldest message to prevent unbounded memory growth.

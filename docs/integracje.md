@@ -269,7 +269,9 @@ jedynym źródłem konfiguracji dla komendy `make import-notion`.
 ### Kolumny
 
 Najprościej nazwać kolumny w Notion tak jak w szablonie CSV: `Imię`, `Nazwisko`, `E-mail`,
-`Telefon`, `Typ` (`rodzic`/`uczeń`) i opcjonalnie `Klasa`. Inne kolumny są pomijane.
+`Telefon`, `Typ` (`rodzic`/`uczeń`) i opcjonalnie `Klasa` oraz `Preferencja` (`e-mail`, `SMS`
+albo puste = brak preferencji; w Notion najwygodniej jako *select*). Bez kolumny `Preferencja`
+nikt nie dostaje preferencji. Inne kolumny są pomijane.
 Gdy kolumny nazywają się inaczej, mapowanie podaje się w polu **Mapowanie kolumn Notion**
 (albo `NOTION_PROPERTY_MAP`):
 

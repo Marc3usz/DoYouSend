@@ -85,6 +85,7 @@ describe('wiadomosci load', () => {
 			subject: 'Zebranie rodziców',
 			body: 'Wiadomość testowa dla {{imie}}',
 			channelMode: 'both',
+			respectPreferences: false,
 			groupIds: ['g1'],
 			excludedRecipientIds: [],
 			excludedPeople: [],

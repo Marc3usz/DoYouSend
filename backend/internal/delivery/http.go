@@ -88,14 +88,15 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	batch, replayed, err := h.svc.Start(r.Context(), Draft{
-		Subject:        req.Subject,
-		Body:           req.Body,
-		Channels:       channels,
-		Selection:      req.Selection.toSelection(),
-		CreatedBy:      user.ID,
-		CreatedByName:  user.FullName,
-		IdempotencyKey: key,
-		SenderID:       strings.TrimSpace(req.SenderID),
+		Subject:            req.Subject,
+		Body:               req.Body,
+		Channels:           channels,
+		RespectPreferences: req.RespectPreferences,
+		Selection:          req.Selection.toSelection(),
+		CreatedBy:          user.ID,
+		CreatedByName:      user.FullName,
+		IdempotencyKey:     key,
+		SenderID:           strings.TrimSpace(req.SenderID),
 	})
 	if err != nil {
 		h.sendError(w, err)
@@ -177,7 +178,7 @@ func parseFilter(r *http.Request) (f BatchFilter, badField string, ok bool) {
 	f.Limit = defaultPageSize
 	if v := q.Get("status"); v != "" {
 		f.Status = BatchStatus(v)
-		if !knownBatchStatus[f.Status] {
+		if !f.Status.Known() {
 			return f, "status", false
 		}
 	}
@@ -196,11 +197,6 @@ func parseFilter(r *http.Request) (f BatchFilter, badField string, ok bool) {
 		f.Offset = n
 	}
 	return f, "", true
-}
-
-var knownBatchStatus = map[BatchStatus]bool{
-	BatchDraft: true, BatchScheduled: true, BatchRunning: true,
-	BatchDone: true, BatchDoneWithErrors: true, BatchCancelled: true,
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -297,11 +293,13 @@ func internalError(w http.ResponseWriter) {
 // format does not change when the domain does. Lists encode as [], not null.
 type (
 	batchRequestJSON struct {
-		Subject   string        `json:"subject"`
-		Body      string        `json:"body"`
-		Channels  []string      `json:"channels,omitempty"`
-		Selection selectionJSON `json:"selection"`
-		SenderID  string        `json:"senderId,omitempty"`
+		Subject  string   `json:"subject"`
+		Body     string   `json:"body"`
+		Channels []string `json:"channels,omitempty"`
+		// RespectPreferences: Channels are the backup route for people without a preference.
+		RespectPreferences bool          `json:"respectPreferences,omitempty"`
+		Selection          selectionJSON `json:"selection"`
+		SenderID           string        `json:"senderId,omitempty"`
 	}
 	addressJSON struct {
 		Email string `json:"email"`
@@ -334,6 +332,8 @@ type (
 		TotalSMSParts  int            `json:"totalSmsParts"`
 		CostMilli      int64          `json:"costMilli"`
 		Channels       []string       `json:"channels"`
+		// RespectPreferences: the batch followed contact preferences, Channels were the backup route.
+		RespectPreferences bool `json:"respectPreferences"`
 		// From is null for batches sent before the sender was recorded.
 		From        *addressJSON `json:"from"`
 		RetryCount  int          `json:"retryCount"`
@@ -370,6 +370,8 @@ type (
 		Parts    int     `json:"parts"`
 		Attempts int     `json:"attempts"`
 		Error    *string `json:"error"`
+		// Simulated: the message never left the server (DRY_RUN or the fake SMS gateway).
+		Simulated bool `json:"simulated,omitempty"`
 	}
 )
 
@@ -383,19 +385,20 @@ func (s selectionJSON) toSelection() groups.Selection {
 
 func toSummaryJSON(b Batch) batchSummaryJSON {
 	out := batchSummaryJSON{
-		ID:             b.ID,
-		Subject:        b.Subject,
-		Status:         b.Status,
-		CreatedBy:      userRefJSON{ID: b.CreatedBy, FullName: b.CreatedByName},
-		CreatedAt:      b.CreatedAt,
-		Groups:         make([]groupRefJSON, 0, len(b.Groups)),
-		RecipientCount: b.Counts.Recipients,
-		PartialCount:   b.Counts.Partial,
-		FailedCount:    b.Counts.Failed,
-		TotalSMSParts:  b.SMSParts,
-		CostMilli:      b.CostMilli,
-		Channels:       channelNames(b.Channels),
-		RetryCount:     b.RetryCount,
+		ID:                 b.ID,
+		Subject:            b.Subject,
+		Status:             b.Status,
+		CreatedBy:          userRefJSON{ID: b.CreatedBy, FullName: b.CreatedByName},
+		CreatedAt:          b.CreatedAt,
+		Groups:             make([]groupRefJSON, 0, len(b.Groups)),
+		RecipientCount:     b.Counts.Recipients,
+		PartialCount:       b.Counts.Partial,
+		FailedCount:        b.Counts.Failed,
+		TotalSMSParts:      b.SMSParts,
+		CostMilli:          b.CostMilli,
+		Channels:           channelNames(b.Channels),
+		RespectPreferences: b.RespectPreferences,
+		RetryCount:         b.RetryCount,
 	}
 	if !b.FinishedAt.IsZero() {
 		finished := b.FinishedAt
@@ -434,7 +437,8 @@ func toDetailJSON(b Batch) batchDetailJSON {
 			rj.RenderedBody = &body
 		}
 		for _, d := range r.Deliveries {
-			dj := deliveryJSON{Channel: string(d.Channel), Status: d.Status, Parts: d.Parts, Attempts: d.Attempts}
+			dj := deliveryJSON{Channel: string(d.Channel), Status: d.Status, Parts: d.Parts, Attempts: d.Attempts,
+				Simulated: providers.Simulated(d.ProviderMessageID)}
 			if d.Error != "" {
 				msg := d.Error
 				dj.Error = &msg

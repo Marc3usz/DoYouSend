@@ -2,7 +2,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 COMPOSE := docker compose
 
-.PHONY: help doctor install up down logs migrate seed create-admin import-notion dev-api dev-web build test test-integration check fmt lint-go lint-web
+.PHONY: help doctor install start stop admin up down logs migrate seed create-admin import-notion dev-api dev-web build test test-integration check fmt lint-go lint-web
 
 help: ## Lista dostepnych komend
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -16,8 +16,20 @@ frontend/node_modules: frontend/package-lock.json
 	cd frontend && npm ci
 	@touch frontend/node_modules
 
-up: ## Postgres + Mailpit (czeka, az kontenery beda gotowe)
-	$(COMPOSE) up -d --wait
+start: ## Cala aplikacja w Dockerze: baza, migracje, API, UI i Mailpit
+	$(COMPOSE) up -d --build --wait
+	@echo "Aplikacja:  http://localhost:$${WEB_PORT:-3000}"
+	@echo "Mailpit UI: http://localhost:8025"
+	@echo "Pierwsze konto: make admin EMAIL=admin@example.test NAME=\"Imie Nazwisko\""
+
+stop: ## Zatrzymuje cala aplikacje (dane w bazie zostaja)
+	$(COMPOSE) down
+
+admin: ## Administrator w aplikacji z `make start`: make admin EMAIL=admin@example.test NAME="Imie Nazwisko"
+	$(COMPOSE) exec api create-admin -email "$(EMAIL)" -name "$(NAME)"
+
+up: ## Tylko Postgres + Mailpit, do pracy nad kodem (make dev-api, make dev-web)
+	$(COMPOSE) up -d --wait db mailpit
 	@echo "Mailpit UI: http://localhost:8025"
 
 down: ## Zatrzymuje kontenery

@@ -13,6 +13,8 @@ export type RecipientFormValues = {
 	type: string;
 	/** Classes as typed, comma-separated: "3A" or "1B, 3A". */
 	classes: string;
+	/** '' (no preference), 'email' or 'sms'. */
+	contactPreference: string;
 };
 
 export type FormField = keyof RecipientFormValues | 'contact';
@@ -24,7 +26,15 @@ export type RecipientFormErrors = {
 };
 
 export function emptyValues(): RecipientFormValues {
-	return { firstName: '', lastName: '', email: '', phone: '', type: '', classes: '' };
+	return {
+		firstName: '',
+		lastName: '',
+		email: '',
+		phone: '',
+		type: '',
+		classes: '',
+		contactPreference: ''
+	};
 }
 
 export function valuesOf(r: Recipient): RecipientFormValues {
@@ -34,7 +44,8 @@ export function valuesOf(r: Recipient): RecipientFormValues {
 		email: r.email ?? '',
 		phone: r.phone ?? '',
 		type: r.type,
-		classes: r.classes.join(', ')
+		classes: r.classes.join(', '),
+		contactPreference: r.contactPreference ?? ''
 	};
 }
 
@@ -49,7 +60,8 @@ export function readForm(data: FormData): RecipientFormValues {
 		email: text('email'),
 		phone: text('phone'),
 		type: text('type'),
-		classes: text('classes')
+		classes: text('classes'),
+		contactPreference: text('contactPreference')
 	};
 }
 
@@ -61,7 +73,9 @@ export function toInput(v: RecipientFormValues): RecipientInput {
 		email: v.email.trim() === '' ? null : v.email,
 		phone: v.phone.trim() === '' ? null : v.phone,
 		type: v.type === 'parent' || v.type === 'student' ? v.type : '',
-		classes: splitClasses(v.classes)
+		classes: splitClasses(v.classes),
+		contactPreference:
+			v.contactPreference === 'email' || v.contactPreference === 'sms' ? v.contactPreference : null
 	};
 }
 
@@ -81,6 +95,7 @@ const fieldTexts: Record<string, [FormField, string]> = {
 	email: ['email', 'To nie wygląda na poprawny adres e-mail.'],
 	phone: ['phone', 'Wpisz numer w formacie +48 500 100 101 albo 500 100 101.'],
 	contact: ['contact', 'Podaj e-mail albo telefon — bez nich nie da się wysłać wiadomości.'],
+	contact_preference: ['contactPreference', 'Wybierz e-mail, SMS albo brak preferencji.'],
 	classes: [
 		'classes',
 		'Wpisz klasy jak „3A” albo „1B, 3A” (cyfra i litery). Uczeń może mieć tylko jedną klasę.'

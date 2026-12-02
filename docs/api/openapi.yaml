@@ -1695,6 +1695,7 @@ components:
         lastName:  { type: string }
         email:     { type: string, nullable: true }
         phone:     { type: string, nullable: true, description: "E.164" }
+        contactPreference: { type: string, enum: [email, sms], nullable: true, description: "Preferowany kanal kontaktu; null = brak preferencji. Liczy sie tylko przy wysylce respectPreferences" }
         type:      { $ref: "#/components/schemas/RecipientType" }
         classes:
           type: array
@@ -1722,6 +1723,7 @@ components:
         lastName:  { type: string }
         email:     { type: string, nullable: true }
         phone:     { type: string, nullable: true, description: "Dowolny zapis, normalizowany do E.164" }
+        contactPreference: { type: string, enum: [email, sms], nullable: true, description: "Pominiety przy PUT = bez zmian; null albo pusty = brak preferencji. Preferowany kanal kontaktu; null = brak preferencji. Liczy sie tylko przy wysylce respectPreferences" }
         type:      { $ref: "#/components/schemas/RecipientType" }
         classes:
           type: array
@@ -1999,6 +2001,7 @@ components:
           type: array
           description: "Docelowe kanaly wysylki. Domyslnie [email, sms]. Mozliwe: [email, sms], [email], [sms]."
           items: { type: string, enum: [email, sms] }
+        respectPreferences: { type: boolean, default: false, description: "Wysylka wedle preferencji: odbiorca z contactPreference dostaje wiadomosc tym kanalem (albo drugim, gdy ten nie dziala); channels to droga zapasowa dla osob bez preferencji. Temat e-maila jest wtedy wymagany" }
         selection:
           description: Moze byc pominiety albo pusty - wtedy podglad liczy tylko sama tresc
           allOf: [{ $ref: "#/components/schemas/RecipientSelection" }]
@@ -2094,6 +2097,7 @@ components:
           type: array
           description: "Docelowe kanaly wysylki. Domyslnie [email, sms]. Mozliwe: [email, sms], [email], [sms]."
           items: { type: string, enum: [email, sms] }
+        respectPreferences: { type: boolean, default: false, description: "Wysylka wedle preferencji: odbiorca z contactPreference dostaje wiadomosc tym kanalem (albo drugim, gdy ten nie dziala); channels to droga zapasowa dla osob bez preferencji. Temat e-maila jest wtedy wymagany" }
         selection: { $ref: "#/components/schemas/RecipientSelection" }
         senderId:
           type: string
@@ -2273,6 +2277,7 @@ components:
           type: array
           description: "Kanaly wybrane przez wysylajacego (ADR-0019); wysylka jednym kanalem jest tak oznaczona"
           items: { type: string, enum: [email, sms] }
+        respectPreferences: { type: boolean, description: "Wysylka szla wedle preferencji odbiorcow; channels byly droga zapasowa" }
         from:
           description: "Nadawca e-maila uzyty we wsadzie (ADR-0021); null dla wsadow sprzed migracji 0011"
           nullable: true
@@ -2348,6 +2353,9 @@ components:
           type: string
           nullable: true
           description: 'Krotki sklasyfikowany powod ostatniej nieudanej proby, np. "permanent: invalid recipient"; nigdy surowa odpowiedz operatora. Zostaje do udanej wysylki.'
+        simulated:
+          type: boolean
+          description: "true, gdy wiadomosc do nikogo nie trafila: DRY_RUN, testowa bramka SMS albo tryb testowy SMSAPI. Pominiete = false."
         updatedAt: { type: string, format: date-time }
 
     ImportFile:
@@ -2406,6 +2414,7 @@ components:
         lastName:  { type: string }
         email:     { type: string, nullable: true }
         phone:     { type: string, nullable: true, description: "E.164" }
+        contactPreference: { type: string, enum: [email, sms], nullable: true, description: "Preferowany kanal kontaktu; null = brak preferencji. Liczy sie tylko przy wysylce respectPreferences" }
         type:      { $ref: "#/components/schemas/RecipientType" }
         classes:
           type: array
@@ -2418,7 +2427,7 @@ components:
       properties:
         field:
           type: string
-          enum: [first_name, last_name, type, email, phone, classes, contact, encoding, row]
+          enum: [first_name, last_name, type, email, phone, classes, contact, contact_preference, encoding, row]
           description: |
             Stabilny klucz dla UI (contact = brak e-maila i telefonu, row = wiersza nie da sie odczytac,
             classes = niepoprawna nazwa klasy albo uczen z wiecej niz jedna klasa)

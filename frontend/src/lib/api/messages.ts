@@ -9,6 +9,8 @@ export type MessageDraft = {
 	body: string;
 	/** Target channels: ['email', 'sms'] (default), ['email'], or ['sms']. */
 	channels?: ('email' | 'sms')[];
+	/** Everyone with a contact preference gets that channel; channels are the backup route. */
+	respectPreferences?: boolean;
 	selection?: RecipientSelection;
 };
 

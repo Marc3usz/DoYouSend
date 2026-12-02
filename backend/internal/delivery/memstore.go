@@ -116,7 +116,7 @@ func (s *MemStore) SaveOutcome(_ context.Context, batchID string, plan Plan) err
 	for i, r := range updated.Recipients {
 		for j, d := range r.Deliveries {
 			o, ok := outcome[key{r.RecipientID, d.Channel}]
-			if !ok || Advance(d.Status, o.Status) != o.Status {
+			if !ok || !takesUpdate(d.Status, o.Status) {
 				continue
 			}
 			d.Status, d.Attempts, d.ProviderMessageID, d.Error = o.Status, o.Attempts, o.ProviderMessageID, o.Error
@@ -126,7 +126,7 @@ func (s *MemStore) SaveOutcome(_ context.Context, batchID string, plan Plan) err
 	b.Plan = updated
 	b.Counts = updated.Counts()
 	b.Status = updated.Status()
-	if b.Status != BatchRunning && b.FinishedAt.IsZero() {
+	if b.Status.Finished() && b.FinishedAt.IsZero() {
 		b.FinishedAt = s.now()
 	}
 	s.batches[batchID] = b
@@ -151,7 +151,7 @@ func (s *MemStore) SaveDelivery(_ context.Context, batchID string, recipientID s
 			if cur.Channel != d.Channel {
 				continue
 			}
-			if Advance(cur.Status, d.Status) != d.Status {
+			if !takesUpdate(cur.Status, d.Status) {
 				continue
 			}
 			cur.Status = d.Status
@@ -188,8 +188,8 @@ func (s *MemStore) ResetFailedDeliveries(_ context.Context, batchID string, incl
 	if !ok {
 		return Batch{}, fmt.Errorf("reset failed deliveries for batch %s: %w", batchID, ErrBatchNotFound)
 	}
-	if b.Status == BatchRunning {
-		return Batch{}, fmt.Errorf("reset failed deliveries for batch %s: %w", batchID, ErrBatchRunning)
+	if err := canRetry(b.Status); err != nil {
+		return Batch{}, fmt.Errorf("reset failed deliveries for batch %s: %w", batchID, err)
 	}
 	retriedPlan, count := b.Plan.RetryPlan(includeUncertain)
 	if count == 0 {

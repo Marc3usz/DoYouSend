@@ -31,7 +31,7 @@ func HandlePreview(p *Previewer, logger *slog.Logger) http.HandlerFunc {
 			}
 		}
 
-		est, err := p.Preview(r.Context(), draft.Body, draft.Selection.toSelection(), draft.Channels...)
+		est, err := p.PreviewPreferences(r.Context(), draft.Body, draft.Selection.toSelection(), draft.RespectPreferences, draft.Channels...)
 		var invalid *groups.ValidationError
 		switch {
 		case err == nil:
@@ -55,10 +55,13 @@ func HandlePreview(p *Previewer, logger *slog.Logger) http.HandlerFunc {
 // format does not change when the domain does.
 type (
 	draftJSON struct {
-		Subject   string        `json:"subject"`
-		Body      string        `json:"body"`
-		Channels  []string      `json:"channels,omitempty"`
-		Selection selectionJSON `json:"selection"`
+		Subject  string   `json:"subject"`
+		Body     string   `json:"body"`
+		Channels []string `json:"channels,omitempty"`
+		// RespectPreferences sends everyone with a contact preference on that
+		// channel; Channels are then the backup route for the others.
+		RespectPreferences bool          `json:"respectPreferences,omitempty"`
+		Selection          selectionJSON `json:"selection"`
 	}
 	selectionJSON struct {
 		GroupIDs             []string `json:"groupIds"`

@@ -33,11 +33,14 @@ function missingForChannels(channels: readonly ('email' | 'sms')[]): string {
 
 /**
  * Problems the sender should see before confirming, most serious first.
- * channels are the ones chosen in the composer (both by default).
+ * channels are the ones chosen in the composer (both by default). With
+ * respectPreferences each person has their own channels, so the warning about
+ * unreachable people cannot name one missing contact.
  */
 export function estimateWarnings(
 	est: SendEstimate,
-	channels: readonly ('email' | 'sms')[] = ['email', 'sms']
+	channels: readonly ('email' | 'sms')[] = ['email', 'sms'],
+	respectPreferences = false
 ): string[] {
 	const warnings: string[] = [];
 	if (est.unknownPlaceholders.length > 0) {
@@ -63,7 +66,9 @@ export function estimateWarnings(
 	if (est.unreachableCount > 0) {
 		const n = est.unreachableCount;
 		warnings.push(
-			`${recipientsText(n)} ${lacks(n)} ${missingForChannels(channels)} — nie ${gets(n)} wiadomości.`
+			respectPreferences
+				? `${recipientsText(n)} ${lacks(n)} danych do swojego kanału (preferowanego albo zapasowego) — nie ${gets(n)} wiadomości.`
+				: `${recipientsText(n)} ${lacks(n)} ${missingForChannels(channels)} — nie ${gets(n)} wiadomości.`
 		);
 	}
 	if (est.partialCount > 0) {

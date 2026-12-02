@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Group } from '$lib/api/groups';
-import { groupSections } from './sections';
+import { groupSections } from '$lib/format/groups';
 
 const g = (over: Partial<Group>): Group => ({
 	id: over.name ?? 'x',

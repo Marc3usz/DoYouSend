@@ -10,6 +10,8 @@ export type ImportedRecipient = {
 	phone: string | null;
 	type: RecipientType;
 	classes: string[];
+	/** Optional "preferencja" column; absent from older responses. */
+	contactPreference?: ContactPreference | null;
 };
 
 export type ImportFieldError = {
@@ -21,6 +23,7 @@ export type ImportFieldError = {
 		| 'phone'
 		| 'classes'
 		| 'contact'
+		| 'contact_preference'
 		| 'encoding'
 		| 'row';
 	message: string;
@@ -146,6 +149,9 @@ export type Channel = 'email' | 'sms';
 
 export type ContactIssue = { channel: Channel; reason: 'missing' | 'invalid' };
 
+/** The channel a recipient would rather get messages on; null = no preference. */
+export type ContactPreference = Channel;
+
 export type Recipient = {
 	id: string;
 	firstName: string;
@@ -155,6 +161,8 @@ export type Recipient = {
 	type: RecipientType;
 	/** Normalized class names (ADR-0009): a student's class, or the classes of a parent's children. */
 	classes: string[];
+	/** Preferred channel for batches sent according to preferences; null = none. */
+	contactPreference?: ContactPreference | null;
 	/** Custom groups; only in getRecipient. */
 	groupIds?: string[];
 	/** Channels the recipient cannot be reached on; empty when both work. */
@@ -172,6 +180,8 @@ export type RecipientInput = {
 	type: RecipientType | '';
 	/** Replaces the classes; the backend normalizes "3 a" to "3A". */
 	classes: string[];
+	/** null clears the preference; omitted keeps it. */
+	contactPreference?: ContactPreference | null;
 };
 
 export type RecipientPage = { items: Recipient[]; total: number };

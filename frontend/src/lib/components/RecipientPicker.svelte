@@ -16,6 +16,7 @@
 		type RecipientLookupPage
 	} from '$lib/api/recipients';
 	import { issueHint, issueText, recipientTypeLabel } from '$lib/format/recipients';
+	import Icon from './Icon.svelte';
 	import {
 		collectMatching,
 		emptyFilters,
@@ -152,6 +153,14 @@
 		ontoggle(selectableOnPage, headState !== 'all');
 	}
 
+	// A click anywhere on a row ticks it, not only on the small checkbox. Clicks on
+	// the checkbox or the name label already do that themselves.
+	function rowClick(r: RecipientLookup, e: MouseEvent) {
+		if (lockedIds.has(r.id)) return;
+		if (e.target instanceof Element && e.target.closest('input, label, a, button')) return;
+		ontoggle([r], !selectedIds.has(r.id));
+	}
+
 	// The search box lives inside other forms (the composer); Enter must not submit them.
 	function swallowEnter(e: KeyboardEvent) {
 		if (e.key === 'Enter') e.preventDefault();
@@ -160,17 +169,20 @@
 
 <div class="picker">
 	<div class="filters">
-		<label>
+		<label class="grow">
 			Szukaj
-			<input
-				type="search"
-				bind:value={filters.q}
-				oninput={() => onFilter(SEARCH_DELAY_MS)}
-				onkeydown={swallowEnter}
-				maxlength="100"
-				placeholder="imię lub nazwisko"
-				autocomplete="off"
-			/>
+			<span class="search-field">
+				<Icon name="search" />
+				<input
+					type="search"
+					bind:value={filters.q}
+					oninput={() => onFilter(SEARCH_DELAY_MS)}
+					onkeydown={swallowEnter}
+					maxlength="100"
+					placeholder="Imię lub nazwisko"
+					autocomplete="off"
+				/>
+			</span>
 		</label>
 		<label>
 			Typ
@@ -192,35 +204,58 @@
 				autocomplete="off"
 			/>
 		</label>
-		{#if filtered}
-			<button type="button" class="link" onclick={clearFilters}>Wyczyść</button>
-		{/if}
+		<button
+			type="button"
+			class="ghost clear"
+			class:hidden={!filtered}
+			onclick={clearFilters}
+			tabindex={filtered ? undefined : -1}
+			aria-hidden={filtered ? undefined : 'true'}
+		>
+			<Icon name="x" /> Wyczyść
+		</button>
 	</div>
 
-	<p class="status" aria-live="polite">
-		{#if loading}
-			Szukam…
-		{:else if shown}
-			{filtered ? 'Pasujących osób' : 'Osób w bazie'}: <strong>{shown.total}</strong>
-			{#if selectedIds.size > 0}· zaznaczono: <strong>{selectedIds.size}</strong>{/if}
-			{#if filtered && shown.total > shown.items.length}
-				<button type="button" class="link" disabled={selectingAll} onclick={selectAllMatching}>
-					{selectingAll ? 'Zaznaczam…' : `Zaznacz wszystkich pasujących (${shown.total})`}
-				</button>
+	<div class="status" aria-live="polite">
+		<span class="count">
+			{#if loading}
+				<span class="spinner"></span> Szukam…
+			{:else if shown}
+				{filtered ? 'Pasujących osób' : 'Osób w bazie'}: <strong>{shown.total}</strong>
 			{/if}
+			{#if selectedIds.size > 0}
+				<span class="badge info">zaznaczono {selectedIds.size}</span>
+			{/if}
+		</span>
+		{#if !loading && shown && filtered && shown.total > shown.items.length}
+			<button
+				type="button"
+				class="small"
+				disabled={selectingAll}
+				aria-busy={selectingAll}
+				onclick={selectAllMatching}
+			>
+				{#if selectingAll}<span class="spinner"></span> Zaznaczam…{:else}<Icon name="check" /> Zaznacz
+					wszystkich pasujących ({shown.total}){/if}
+			</button>
 		{/if}
-		{#if selectAllNote}<br />{selectAllNote}{/if}
-	</p>
+	</div>
+	{#if selectAllNote}<p class="hint note">{selectAllNote}</p>{/if}
 
 	{#if failure || !shown}
-		<p class="error" role="alert">
-			{failure ?? 'Nie udało się pobrać listy odbiorców.'}
-			<button type="button" class="link" onclick={() => load(0)}>Spróbuj ponownie</button>
-		</p>
+		<div class="error" role="alert">
+			<p>
+				{failure ?? 'Nie udało się pobrać listy odbiorców.'}
+				<button type="button" class="link" onclick={() => load(0)}>Spróbuj ponownie</button>
+			</p>
+		</div>
 	{:else if shown.items.length === 0}
-		<p class="hint">
-			{#if filtered}Nikt nie pasuje do tych filtrów.{:else}Baza odbiorców jest pusta.{/if}
-		</p>
+		<div class="empty">
+			<Icon name={filtered ? 'search' : 'users'} size={20} />
+			<p>
+				{#if filtered}Nikt nie pasuje do tych filtrów{:else}Baza odbiorców jest pusta{/if}
+			</p>
+		</div>
 	{:else}
 		<div class="scroll" class:busy={loading}>
 			<table>
@@ -247,7 +282,8 @@
 					{#each shown.items as r (r.id)}
 						{@const locked = lockedIds.has(r.id)}
 						{@const id = `${uid}-${r.id}`}
-						<tr class:selected={selectedIds.has(r.id)} class:locked>
+						<!-- The checkbox is the keyboard control; the row click is a mouse shortcut. -->
+						<tr class:selected={selectedIds.has(r.id)} class:locked onclick={(e) => rowClick(r, e)}>
 							<td class="check">
 								<input
 									{id}
@@ -260,16 +296,21 @@
 							<td>
 								<label for={id}>{r.lastName} {r.firstName}</label>
 								{#if locked && lockedLabel}<span class="locked-label">{lockedLabel}</span>{/if}
-								{#if markedIds.has(r.id) && markedLabel}<span class="marked-label"
+								{#if markedIds.has(r.id) && markedLabel}<span class="badge danger marked"
 										>{markedLabel}</span
 									>{/if}
 							</td>
 							<td>{recipientTypeLabel(r.type)}</td>
-							<td>{r.classes.length > 0 ? r.classes.join(', ') : '—'}</td>
 							<td>
-								{#each r.issues as issue (issue.channel)}
-									<span class="issue" title={issueHint(issue)}>{issueText(issue)}</span>
-								{/each}
+								{#if r.classes.length > 0}{r.classes.join(', ')}{:else}<span class="muted">—</span
+									>{/if}
+							</td>
+							<td>
+								<span class="issues">
+									{#each r.issues as issue (issue.channel)}
+										<span class="badge warning" title={issueHint(issue)}>{issueText(issue)}</span>
+									{/each}
+								</span>
 							</td>
 						</tr>
 					{/each}
@@ -280,11 +321,11 @@
 		{#if lastPage > 1}
 			<nav class="pager" aria-label="Strony listy odbiorców">
 				<button type="button" disabled={page <= 1} onclick={() => goTo(page - 1)}>
-					← Poprzednia
+					<Icon name="chevron-left" /> Poprzednia
 				</button>
 				<span>Strona {page} z {lastPage}</span>
 				<button type="button" disabled={page >= lastPage} onclick={() => goTo(page + 1)}>
-					Następna →
+					Następna <Icon name="chevron-right" />
 				</button>
 			</nav>
 		{/if}
@@ -293,68 +334,89 @@
 
 <style>
 	.picker {
-		margin: 0.5rem 0 1rem;
+		margin: var(--space-2) 0 var(--space-4);
 	}
 	.filters {
-		display: flex;
-		gap: 0.75rem;
-		align-items: end;
-		flex-wrap: wrap;
+		margin: 0 0 var(--space-3);
 	}
-	.filters label {
-		display: flex;
-		flex-direction: column;
-		font-size: 0.9rem;
+	.grow {
+		flex: 1 1 14rem;
 	}
+	.clear.hidden {
+		visibility: hidden;
+	}
+	/* One line high whatever it says, so the table below never jumps. */
 	.status {
-		margin: 0.5rem 0;
-		min-height: 1.5em;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2) var(--space-3);
+		min-height: 2rem;
+		margin: 0 0 var(--space-2);
 		color: var(--color-text-muted);
+		font-size: var(--text-sm);
+	}
+	.count {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+	.count strong {
+		color: var(--color-text);
+		font-variant-numeric: tabular-nums;
+	}
+	.note {
+		margin: 0 0 var(--space-2);
 	}
 	.scroll {
 		overflow-x: auto;
-		transition: opacity 0.15s;
+		transition: opacity var(--dur) var(--ease);
+	}
+	.scroll table {
+		margin-bottom: 0;
 	}
 	.busy {
-		opacity: 0.6;
+		opacity: 0.55;
 	}
 	.check {
-		width: 2.25rem;
+		width: 2.75rem;
 		text-align: center;
+		vertical-align: middle;
+	}
+	tbody tr {
+		cursor: pointer;
 	}
 	tbody label {
 		cursor: pointer;
+		font-weight: 500;
 	}
-	tr.selected {
+	tr.selected > :global(*) {
 		background: var(--color-primary-soft);
+	}
+	tbody tr.selected:hover > :global(*) {
+		background: color-mix(in srgb, var(--color-primary-soft) 70%, var(--color-surface-hover));
 	}
 	tr.locked {
 		color: var(--color-text-muted);
+		cursor: default;
+	}
+	tr.locked label {
+		cursor: default;
 	}
 	.locked-label {
-		margin-left: 0.4rem;
-		font-size: 0.85rem;
+		margin-left: var(--space-2);
+		font-size: var(--text-sm);
 	}
-	.marked-label {
-		margin-left: 0.4rem;
-		padding: 0 0.4rem;
-		border-radius: 0.25rem;
-		background: var(--color-danger-soft);
-		font-size: 0.85rem;
+	.marked {
+		margin-left: var(--space-2);
 	}
-	.issue {
-		display: inline-block;
-		margin-right: 0.35rem;
-		padding: 0 0.4rem;
-		border-radius: 0.25rem;
-		background: var(--color-warning-soft);
-		color: var(--color-warning);
-		font-size: 0.85rem;
-	}
-	.pager {
+	.issues {
 		display: flex;
-		gap: 1rem;
-		align-items: center;
-		margin-top: 0.5rem;
+		flex-wrap: wrap;
+		gap: var(--space-1);
+	}
+	.empty {
+		margin: 0;
 	}
 </style>

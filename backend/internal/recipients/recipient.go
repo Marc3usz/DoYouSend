@@ -25,9 +25,12 @@ type Recipient struct {
 	// Classes are the normalized class names (ADR-0009), sorted with
 	// CompareClasses: a student's own class, or the classes of a parent's
 	// children. Empty when the recipient has no class.
-	Classes   []string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	Classes []string
+	// ContactPreference is the channel the recipient would rather get messages
+	// on; empty means no preference (see TargetChannels).
+	ContactPreference ContactPreference
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Validate checks a Recipient against the data-quality rules from description.md:
@@ -64,6 +67,9 @@ func (r Recipient) Validate() []FieldError {
 		errs = append(errs, FieldError{Field: "contact", Message: "recipient must have an e-mail or a phone number"})
 	}
 	errs = append(errs, validateClasses(r.Type, r.Classes)...)
+	if !ValidPreference(r.ContactPreference) {
+		errs = append(errs, FieldError{Field: "contact_preference", Message: "preference must be 'email', 'sms' or empty"})
+	}
 
 	return errs
 }

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { PageProps } from './$types';
-	import { batchTitle, channelModeLabels, channelModeOf } from '$lib/format/batches';
+	import type { BatchStatus } from '$lib/api/batches';
+	import Icon from '$lib/components/Icon.svelte';
+	import { batchModeText, batchTitle, channelModeOf, usesChannel } from '$lib/format/batches';
 	import { costText, dateTimeText, recipientsText } from '$lib/format/text';
 	import { batchStatusLabels, filterStatuses } from './format';
 
@@ -16,22 +18,39 @@
 		if (page > 1) q.set('strona', String(page));
 		return q.size > 0 ? `?${q}` : '/historia';
 	}
+
+	const tone: Record<BatchStatus, string> = {
+		draft: '',
+		scheduled: 'info',
+		running: 'warning',
+		done: 'success',
+		done_with_errors: 'danger',
+		cancelled: ''
+	};
 </script>
 
 <svelte:head>
 	<title>Historia wysyłek — DoYouSend</title>
 </svelte:head>
 
-<h1>Historia wysyłek</h1>
-<p class="lead">
-	Od najnowszej. Wysyłający widzi swoje wysyłki, administrator wszystkie. Szczegóły pokazują status
-	e-maila i SMS-a dla każdego odbiorcy.
-</p>
+<div class="page-head">
+	<div>
+		<h1>Historia wysyłek</h1>
+		<p class="lead">
+			Od najnowszej. Wysyłający widzi swoje wysyłki, administrator wszystkie. W szczegółach widać
+			status e-maila i SMS-a dla każdego odbiorcy.
+		</p>
+	</div>
+	<div class="actions">
+		<a class="button primary" href="/wiadomosci"><Icon name="send" /> Nowa wiadomość</a>
+	</div>
+</div>
 
-<nav class="filters" aria-label="Filtr statusu">
+<nav class="tabs" aria-label="Filtr statusu">
 	<a href="/historia" aria-current={data.status ? undefined : 'page'}>Wszystkie</a>
 	{#each filterStatuses as status (status)}
 		<a href="?status={status}" aria-current={data.status === status ? 'page' : undefined}>
+			<span class="dot {tone[status]}" aria-hidden="true"></span>
 			{batchStatusLabels[status]}
 		</a>
 	{/each}
@@ -40,49 +59,66 @@
 {#if data.failed}
 	<p class="error" role="alert">Nie udało się wczytać historii. Odśwież stronę.</p>
 {:else if data.batches && data.batches.items.length === 0}
-	<p>
-		{data.status ? 'Brak wysyłek z tym statusem.' : 'Nie było jeszcze żadnej wysyłki.'}
-		<a href="/wiadomosci">Nowa wiadomość</a>
-	</p>
+	<div class="empty">
+		<Icon name="inbox" size={24} />
+		<p>{data.status ? 'Brak wysyłek z tym statusem' : 'Nie było jeszcze żadnej wysyłki'}</p>
+		<a class="button" href="/wiadomosci"><Icon name="send" /> Napisz wiadomość</a>
+	</div>
 {:else if data.batches}
-	<table>
+	<table class="stack">
 		<thead>
 			<tr>
-				<th>Kiedy</th>
-				<th>Temat</th>
-				<th>Kto</th>
-				<th>Grupy</th>
-				<th>Odbiorcy</th>
-				<th>Status</th>
-				<th class="num">Koszt SMS</th>
+				<th scope="col">Kiedy</th>
+				<th scope="col">Temat</th>
+				<th scope="col">Kto</th>
+				<th scope="col">Grupy</th>
+				<th scope="col">Odbiorcy</th>
+				<th scope="col">Status</th>
+				<th scope="col" class="num">Koszt SMS</th>
 			</tr>
 		</thead>
 		<tbody>
 			{#each data.batches.items as batch (batch.id)}
+				{@const mode = channelModeOf(batch.channels)}
 				<tr>
-					<td>{dateTimeText(batch.createdAt)}</td>
-					<td>
-						<a href="/historia/{batch.id}">{batchTitle(batch)}</a>
-						{#if channelModeOf(batch.channels) !== 'both'}
-							<br /><span class="badge">{channelModeLabels[channelModeOf(batch.channels)]}</span>
-						{/if}
-						{#if (batch.retryCount ?? 0) > 0}
-							<br /><small class="muted">ponawiana: {batch.retryCount}×</small>
-						{/if}
+					<td class="when" data-label="Kiedy">{dateTimeText(batch.createdAt)}</td>
+					<td class="stack-lead">
+						<a class="title" href="/historia/{batch.id}">{batchTitle(batch)}</a>
+						<span class="channels" title={batchModeText(batch)}>
+							<span class:off={!usesChannel(batch.channels, 'email', batch.respectPreferences)}>
+								<Icon name="mail" size={14} />
+							</span>
+							<span class:off={!usesChannel(batch.channels, 'sms', batch.respectPreferences)}>
+								<Icon name="smartphone" size={14} />
+							</span>
+							<span class="visually-hidden">{batchModeText(batch)}</span>
+							{#if batch.respectPreferences}<small>wedle preferencji</small>
+							{:else if mode !== 'both'}<small>{batchModeText(batch)}</small>{/if}
+							{#if (batch.retryCount ?? 0) > 0}
+								<small>· ponawiana {batch.retryCount}×</small>
+							{/if}
+						</span>
 					</td>
-					<td>{batch.createdBy.fullName}</td>
-					<td>{batch.groups.map((g) => g.name).join(', ') || '—'}</td>
-					<td>
+					<td data-label="Kto">{batch.createdBy.fullName}</td>
+					<td class="groups" data-label="Grupy"
+						>{batch.groups.map((g) => g.name).join(', ') || '—'}</td
+					>
+					<td data-label="Odbiorcy">
 						{recipientsText(batch.recipientCount)}
 						{#if batch.failedCount > 0}
-							<br /><span class="bad">{batch.failedCount} z błędem</span>
+							<small class="line bad">{batch.failedCount} z błędem</small>
 						{/if}
 						{#if batch.partialCount > 0}
-							<br /><span class="warn">{batch.partialCount} jednym kanałem</span>
+							<small class="line warn">{batch.partialCount} jednym kanałem</small>
 						{/if}
 					</td>
-					<td><span class="status {batch.status}">{batchStatusLabels[batch.status]}</span></td>
-					<td class="num">{costText(batch.costMilli)}</td>
+					<td data-label="Status">
+						<span class="badge {tone[batch.status]}">
+							<span class="dot" aria-hidden="true"></span>
+							{batchStatusLabels[batch.status]}
+						</span>
+					</td>
+					<td class="num" data-label="Koszt SMS">{costText(batch.costMilli)}</td>
 				</tr>
 			{/each}
 		</tbody>
@@ -90,49 +126,78 @@
 
 	{#if pages > 1}
 		<nav class="pager" aria-label="Strony historii">
-			{#if data.page > 1}<a href={pageHref(data.page - 1)}>← Nowsze</a>{/if}
+			{#if data.page > 1}
+				<a href={pageHref(data.page - 1)}><Icon name="chevron-left" /> Nowsze</a>
+			{:else}
+				<span class="spacer"></span>
+			{/if}
 			<span>Strona {data.page} z {pages}</span>
-			{#if data.page < pages}<a href={pageHref(data.page + 1)}>Starsze →</a>{/if}
+			{#if data.page < pages}
+				<a href={pageHref(data.page + 1)}>Starsze <Icon name="chevron-right" /></a>
+			{:else}
+				<span class="spacer"></span>
+			{/if}
 		</nav>
 	{/if}
 {/if}
 
 <style>
-	.lead {
-		color: var(--color-text-muted);
-		max-width: 42rem;
-	}
-	.filters {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.25rem 1rem;
-		margin: 1rem 0;
-	}
-	.filters a[aria-current='page'] {
-		font-weight: 700;
-		text-decoration: none;
-	}
 	.num {
 		text-align: right;
-		font-variant-numeric: tabular-nums;
 	}
-	.status {
+	@media (max-width: 40rem) {
+		.num {
+			text-align: left;
+		}
+		.groups {
+			max-width: none;
+		}
+	}
+	.when {
 		white-space: nowrap;
+		color: var(--color-text-muted);
 	}
-	.status.done_with_errors,
+	.title {
+		font-weight: 500;
+	}
+	.channels {
+		display: flex;
+		align-items: center;
+		gap: var(--space-1);
+		margin-top: var(--space-1);
+		color: var(--color-text-muted);
+	}
+	.channels .off {
+		opacity: 0.3;
+	}
+	.channels small {
+		margin-left: var(--space-1);
+		font-size: var(--text-xs);
+	}
+	.groups {
+		color: var(--color-text-muted);
+		max-width: 14rem;
+	}
+	.line {
+		display: block;
+		font-size: var(--text-xs);
+	}
 	.bad {
 		color: var(--color-danger);
 	}
-	.status.running,
 	.warn {
 		color: var(--color-warning);
 	}
-	.muted {
-		color: var(--color-text-muted);
+	.tabs .dot.success {
+		color: var(--color-success);
 	}
-	.pager {
-		display: flex;
-		gap: 1rem;
-		margin-top: 1rem;
+	.tabs .dot.danger {
+		color: var(--color-danger);
+	}
+	.tabs .dot.warning {
+		color: var(--color-warning);
+	}
+	.pager .spacer {
+		width: 6rem;
 	}
 </style>

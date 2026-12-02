@@ -15,6 +15,8 @@ export type BatchRequest = {
 	body: string;
 	/** Target channels: ['email', 'sms'] (default), ['email'], or ['sms']. */
 	channels?: Channel[];
+	/** Everyone with a contact preference gets that channel; channels are the backup route. */
+	respectPreferences?: boolean;
 	/** An id from GET /me/senders; omitted means that list's defaultId. */
 	senderId?: string;
 	selection: RecipientSelection;
@@ -39,6 +41,8 @@ export type BatchSummary = {
 	costMilli: number;
 	/** Channels the batch was sent on; absent on older responses (= both). */
 	channels?: Channel[];
+	/** Sent according to contact preferences; channels were the backup route. */
+	respectPreferences?: boolean;
 	/** How many times "retry failed" was run. */
 	retryCount?: number;
 	lastRetryAt?: string | null;
@@ -56,6 +60,8 @@ export type Delivery = {
 	attempts: number;
 	error: string | null;
 	updatedAt?: string;
+	/** The message never left the server (DRY_RUN or the fake SMS gateway). */
+	simulated?: boolean;
 };
 
 export type BatchRecipient = {

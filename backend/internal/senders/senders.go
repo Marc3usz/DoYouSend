@@ -80,6 +80,24 @@ const (
 	DomainMissing DomainStatus = "missing" // the operator no longer knows it
 )
 
+// The life of an authenticated domain:
+//
+//	add ──> pending ──(DNS records confirmed)──> valid ──(records removed)──> pending
+//	any ──(gone at the operator, or added under another operator)──> missing
+//
+// Unlike a sender identity, a valid domain is checked again on request and
+// may fall back to pending: DNS records can be deleted. Every check maps the
+// operator's answer with domainStatusFromCheck.
+func domainStatusFromCheck(valid, gone bool) DomainStatus {
+	switch {
+	case gone:
+		return DomainMissing
+	case valid:
+		return DomainValid
+	}
+	return DomainPending
+}
+
 // DNSRecord is one record the school adds at its DNS provider.
 type DNSRecord struct {
 	Type  string `json:"type"` // cname, txt or mx

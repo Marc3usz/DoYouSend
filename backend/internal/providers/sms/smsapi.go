@@ -366,7 +366,7 @@ func classifyHTTPStatus(recipientID string, status int, header http.Header) erro
 func syntheticSMSMessageID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("smsapi-test-%d-%s", time.Now().UnixNano(), hex.EncodeToString(b[:]))
+	return fmt.Sprintf("%s%d-%s", providers.SMSAPITestIDPrefix, time.Now().UnixNano(), hex.EncodeToString(b[:]))
 }
 
 // --- SMSAPI JSON response structures ---
