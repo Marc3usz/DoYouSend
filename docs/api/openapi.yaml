@@ -2353,6 +2353,9 @@ components:
           type: string
           nullable: true
           description: 'Krotki sklasyfikowany powod ostatniej nieudanej proby, np. "permanent: invalid recipient"; nigdy surowa odpowiedz operatora. Zostaje do udanej wysylki.'
+        simulated:
+          type: boolean
+          description: "true, gdy wiadomosc do nikogo nie trafila: DRY_RUN, testowa bramka SMS albo tryb testowy SMSAPI. Pominiete = false."
         updatedAt: { type: string, format: date-time }
 
     ImportFile:
