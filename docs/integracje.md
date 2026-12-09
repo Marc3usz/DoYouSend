@@ -160,6 +160,79 @@ Wysyłka przez REST API SMSAPI (`https://api.smsapi.pl/sms.do`):
   `DELIVERED` → `delivered`; `UNDELIVERED`, `EXPIRED`, `REJECTED`, `FAILED` → `failed`;
   `SENT`, `ACCEPTED` → `sent`.
 
+> Wersja 2.0 zastępuje SMSAPI bramką SMSPlanet (punkty 4.3–4.5). Adapter SMSAPI zniknie razem
+> z przepisaniem wysyłki na kolejkę outbox.
+
+### 4.3. SMSPlanet: klient (`backend/internal/providers/sms/smsplanet`)
+
+Własny klient na bibliotece standardowej (SMSPlanet nie ma SDK w Go), według dokumentacji
+API 2.3.0: https://smsplanet.pl/doc/slate/index.html.
+
+- **Autoryzacja:** nagłówek `Authorization: Bearer <token>` (token z panelu, zakładka Tokeny API).
+  Starego trybu `key` + `password` nie obsługujemy.
+- **Wysyłka:** `POST /sms`, jeden `messageId` na całe żądanie, do 10 000 adresatów. Wysyłamy
+  paczkami adresatów z identyczną treścią, a raporty dopasowujemy po parze (`messageId`, numer).
+  Klient **nigdy** nie ustawia `clear_polish`, bo zamiana polskich liter złamałaby zasadę
+  identycznej treści e-maila i SMS-a. Limit: 6 części.
+- **Klasy błędów** (`smsplanet.Class`), na ich podstawie outbox decyduje o ponowieniu:
+
+  | Klasa | Kiedy |
+  |---|---|
+  | `config` | 101, 102, 200–203 (token), 103/113 (nadawca), 105 (limit), 109 (środki), 110 (IP), HTTP 401/403 |
+  | `permanent` | 104 (za długa), 106 (brak odbiorców), 100/108/111 i nieznane kody |
+  | `transient` | HTTP 429 (blokada 60 s), 502/503/504, błąd połączenia przed wysłaniem |
+  | `unknown` | timeout lub błąd po wysłaniu żądania, HTTP 500, odpowiedź 2xx bez `messageId` |
+
+  Dokumentacja nie opisuje kodów HTTP, więc klient zawsze najpierw szuka w treści `errorCode`.
+  Tekst `errorMsg` nie trafia do komunikatu błędu (może zawierać numer).
+- **ID buforowane `B-…`:** bramka kolejkuje żądania powyżej ok. 30/min. Takie ID działa tylko
+  w `getMessageInfo`. Nie wiadomo, czy raport doręczenia niesie ID `B-…` czy końcowe — atrapa
+  zakłada gorszy wariant (końcowe), do sprawdzenia na prawdziwym koncie.
+- **Raporty doręczeń:** webhook `MESSAGE_NOTIFICATION_WEBHOOK` (jeden na konto, rejestrowany
+  przez API). Nagłówek `Signature` = Base64(HMAC-SHA256(surowe ciało, Signature Key z panelu));
+  wektor testowy z dokumentacji jest w testach. Wszystkie wartości to napisy (`"delivered":"true"`),
+  daty `dd-MM-yyyy HH:mm:ss` czasu polskiego, numer bez `+48`.
+- **Odpytywanie:** `getMessageInfo` najwyżej raz na 3 minuty (klient sam pilnuje odstępu), do
+  1000 ID. Odpowiedź to CSV bez ID wiadomości przy wierszach; przy kilku ID klient zakłada
+  kolejność sekcji jak w żądaniu, a gdy liczba sekcji się nie zgadza, zgłasza błąd
+  `ambiguous_info` (wtedy pytamy o jedno ID naraz).
+- **Konto:** saldo (`getBalance`), numery 2WAY (`getSenderFields`, `product=2WAY`), liczenie części,
+  czarna lista (opt-out „STOP”), anulowanie zaplanowanej wysyłki.
+
+### 4.4. SMSPlanet: odbieranie odpowiedzi (2WAY) — format do potwierdzenia
+
+Odpowiedzi przychodzą tylko na **numer 2WAY** (na nazwę alfanumeryczną nie da się odpisać).
+Bramka nie ma API do ich pobierania: w panelu (Odbieranie wiadomości → Ustawienia) ustawia się
+**przekierowanie na URL**. Dokumentacja nie opisuje formatu tego żądania ani podpisu, dlatego:
+
+- endpoint odpowiedzi ma tajny token w ścieżce i zapisuje surowe żądanie do `provider_events`
+  zanim cokolwiek sparsuje, więc nic nie ginie;
+- `smsplanet.ParseInbound` przyjmuje formularz, query albo JSON z typowymi nazwami pól
+  (`from`/`sender`/`msisdn`, `text`/`msg`/`message`, …) — to **założenie**;
+- po pierwszym prawdziwym przekierowaniu poprawiamy parser i atrapę razem, a zaległe zdarzenia
+  przetwarzamy ponownie. Plan awaryjny: przekierowanie na e-mail do skrzynki odpowiedzi.
+
+### 4.5. Atrapa SMSPlanet (`smsplanet-mock`, port 8026)
+
+Lokalny odpowiednik Mailpit dla SMS-ów (`backend/cmd/smsplanet-mock`, usługa `smsplanet-mock`
+w `docker-compose.yml`). Udaje API z punktu 4.3 z tym samym klientem, pokazuje wysłane SMS-y na
+http://localhost:8026, wysyła podpisane raporty doręczeń na zarejestrowany webhook i przekazuje
+symulowane odpowiedzi rodziców (formularz na stronie albo `POST /mock/inbound`). Nic nie wychodzi
+na zewnątrz. Token: `mock-token`, klucz podpisu: `mock-signature-key`, numer 2WAY: `+48500100199`.
+
+Scenariusze wybiera końcówka numeru odbiorcy (fikcyjna pula `+48 500 100 1NN`):
+
+| Końcówka | Co robi atrapa |
+|---|---|
+| `…190` | niedoręczony (`deliveryError` 9) |
+| `…191` | brak raportu (znajdzie go dopiero `getMessageInfo`) |
+| `…192` | całe żądanie kończy się błędem 106 (sprawdza wysyłkę pojedynczo po błędzie paczki) |
+| `…193` | żądanie wisi aż do timeoutu klienta (wynik `unknown`), a SMS i tak „wychodzi” |
+| `…194` | żądanie trafia do bufora (`B-5-…`), raport niesie końcowe ID |
+
+`POST /mock/fail?code=109` wymusza błąd każdej wysyłki (np. brak środków), `code=0` go zdejmuje;
+`POST /mock/reset` czyści stan. Błędne numery i duplikaty atrapa po cichu pomija, jak bramka.
+
 ---
 
 ## 5. Statystyki wykorzystania i koszty

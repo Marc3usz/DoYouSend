@@ -23,6 +23,21 @@ services:
     image: axllent/mailpit:v1.33.1
     ports: ["1025:1025", "8025:8025"]
 
+  # Atrapa bramki SMSPlanet (jak Mailpit dla SMS-ow): przyjmuje wysylki, wysyla podpisane
+  # raporty doreczen do API i przekazuje symulowane odpowiedzi rodzicow. Nic nie wychodzi
+  # na zewnatrz. UI: http://localhost:8026. Scenariusze po koncowce numeru opisuje
+  # backend/internal/providers/sms/smsplanet/mock/mock.go.
+  smsplanet-mock:
+    build: ./backend
+    command: ["smsplanet-mock"]
+    environment:
+      SMSPLANET_MOCK_TOKEN: mock-token
+      SMSPLANET_MOCK_SIGNATURE_KEY: mock-signature-key
+      SMSPLANET_MOCK_TWO_WAY_NUMBERS: "+48500100199"
+      SMSPLANET_MOCK_WEBHOOK_URL: http://api:8080/providers/sms/smsplanet/status
+      SMSPLANET_MOCK_INBOUND_URL: http://api:8080/providers/sms/smsplanet/inbound/mock-inbound-token
+    ports: ["8026:8026"]
+
   # Jednorazowo stosuje brakujace migracje (ten sam skrypt co `make migrate`) i konczy prace.
   migrate:
     image: postgres:16-alpine

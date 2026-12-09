@@ -8,7 +8,8 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api \
  && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/create-admin ./cmd/create-admin \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/import-notion ./cmd/import-notion
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/import-notion ./cmd/import-notion \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/smsplanet-mock ./cmd/smsplanet-mock
 
 FROM alpine:3.20
 # CA certificates for real providers (SendGrid, SMSAPI, Notion) and the zone data
