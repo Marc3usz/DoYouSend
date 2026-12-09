@@ -84,6 +84,13 @@ if [ ! -f .env ]; then
   step "Pierwsza instalacja: deploy/.env z losowymi haslami"
   domain="$REQUESTED_DOMAIN"
   if [ -z "$domain" ]; then
+    # sslip.io dziala tylko z publicznym IPv4; przez VPN, jump host albo IPv6 trzeba podac domene.
+    if ! echo "$SERVER_IP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+      || echo "$SERVER_IP" | grep -Eq '^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)'; then
+      echo "Polaczenie SSH przyszlo z adresu $SERVER_IP, ktory nie jest publicznym IPv4." >&2
+      echo "Podaj domene: wdroz.ps1 -Domain szkola.example (rekord A na IP serwera)." >&2
+      exit 1
+    fi
     domain="$(echo "$SERVER_IP" | tr '.' '-').sslip.io"
     echo "bez wlasnej domeny: $domain (sslip.io kieruje te nazwe na IP serwera)"
   fi

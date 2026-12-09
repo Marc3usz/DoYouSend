@@ -3,15 +3,16 @@
 # Docker, zapora, hasla, start, codzienna kopia). Ponowne uruchomienie = aktualizacja.
 #
 # Uzycie (PowerShell, z dowolnego katalogu):
-#   1. Wpisz ponizej $Server (i ewentualnie $Domain).
-#   2. powershell -ExecutionPolicy Bypass -File deploy\wdroz.ps1
+#   powershell -ExecutionPolicy Bypass -File deploy\wdroz.ps1 -Server root@203.0.113.10 [-Domain szkola.example]
+# Adres mozna tez trzymac w zmiennych srodowiskowych DOYOUSEND_SERVER i DOYOUSEND_DOMAIN.
+# Nie wpisuj adresu serwera do tego pliku: plik jest w repozytorium.
 #
 # Wymaga: Docker Desktop (uruchomiony), logowanie na serwer kluczem SSH.
 
-# ===== Uzupelnij =====
-$Server = ""                    # np. root@203.0.113.10 albo nazwa z ~/.ssh/config
-$Domain = ""                        # puste = <ip>.sslip.io; wlasna domena: rekord A na IP serwera
-# =====================
+param(
+    [string]$Server = $env:DOYOUSEND_SERVER, # np. root@203.0.113.10 albo nazwa z ~/.ssh/config
+    [string]$Domain = $env:DOYOUSEND_DOMAIN  # puste = <ip>.sslip.io; wlasna domena: rekord A na IP serwera
+)
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -19,6 +20,8 @@ $Tmp = Join-Path $env:TEMP "doyousend-deploy"
 $ImagesTar = Join-Path $Tmp "doyousend-images.tar"
 $AppTgz = Join-Path $Tmp "doyousend-app.tgz"
 
+# Wartosc w apostrofach dla zdalnego basha (apostrof w nazwisku nie psuje polecenia).
+function ShQuote([string]$value) { "'" + ($value -replace "'", "'\''") + "'" }
 function Step($text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
 function Run {
     # Uruchamia program i przerywa skrypt, gdy zwroci blad.
@@ -26,7 +29,7 @@ function Run {
     if ($LASTEXITCODE -ne 0) { throw "Polecenie nie powiodlo sie: $($args -join ' ')" }
 }
 
-if ($Server -match "TU_ADRES") { throw "Najpierw wpisz adres serwera w zmiennej `$Server na gorze skryptu." }
+if ([string]::IsNullOrWhiteSpace($Server)) { throw "Podaj adres serwera: -Server root@203.0.113.10 (albo zmienna DOYOUSEND_SERVER)." }
 
 Step "Polaczenie z $Server"
 $arch = (ssh -o BatchMode=yes -o ConnectTimeout=10 $Server "uname -m").Trim()
@@ -52,7 +55,7 @@ Step "Wysylanie na serwer"
 Run scp -q $ImagesTar $AppTgz "${Server}:/tmp/"
 
 Step "Konfiguracja serwera i start"
-$remote = "tar -xzf /tmp/doyousend-app.tgz -C /tmp deploy/server-setup.sh && DOMAIN='$Domain' bash /tmp/deploy/server-setup.sh; rc=`$?; rm -rf /tmp/deploy; exit `$rc"
+$remote = "tar -xzf /tmp/doyousend-app.tgz -C /tmp deploy/server-setup.sh && DOMAIN=$(ShQuote $Domain) bash /tmp/deploy/server-setup.sh; rc=`$?; rm -rf /tmp/deploy; exit `$rc"
 $out = @()
 ssh $Server $remote | Tee-Object -Variable out
 if ($LASTEXITCODE -ne 0) { throw "Konfiguracja na serwerze nie powiodla sie (komunikat powyzej)." }
@@ -65,7 +68,7 @@ if ($out -contains "NEEDS_ADMIN") {
     $name = Read-Host "Imie i nazwisko"
     Write-Host "Teraz serwer zapyta o haslo (min. 12 znakow); nie bedzie go widac przy wpisywaniu."
     $sudo = if ((ssh $Server "id -u").Trim() -eq "0") { "" } else { "sudo " }
-    ssh -t $Server "cd /opt/doyousend/deploy && ${sudo}docker compose exec api create-admin -email '$email' -name '$name'"
+    ssh -t $Server "cd /opt/doyousend/deploy && ${sudo}docker compose exec api create-admin -email $(ShQuote $email) -name $(ShQuote $name)"
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Konto nie powstalo. Mozna to powtorzyc na serwerze: cd /opt/doyousend/deploy && docker compose exec api create-admin -email ... -name ..." -ForegroundColor Yellow
     }

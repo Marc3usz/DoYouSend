@@ -582,9 +582,11 @@ func TestMailpit_NoAnswerAfterDataIsNotRetried(t *testing.T) {
 }
 
 func TestClassifySMTPAuthFailure(t *testing.T) {
-	err := classifySMTPError("r-1", &textproto.Error{Code: 535, Msg: "5.7.8 Authentication credentials invalid"})
-	if !providers.IsPermanent(err) || !errors.Is(err, providers.ErrCredentialsRejected) {
-		t.Errorf("535 = %v, want permanent ErrCredentialsRejected", err)
+	for _, code := range []int{530, 534, 535, 538} {
+		err := classifySMTPError("r-1", &textproto.Error{Code: code, Msg: "authentication problem"})
+		if !providers.IsPermanent(err) || !errors.Is(err, providers.ErrCredentialsRejected) {
+			t.Errorf("%d = %v, want permanent ErrCredentialsRejected", code, err)
+		}
 	}
 	if err := classifySMTPError("r-1", &textproto.Error{Code: 550, Msg: "no such user"}); errors.Is(err, providers.ErrCredentialsRejected) {
 		t.Errorf("550 classified as rejected credentials: %v", err)
