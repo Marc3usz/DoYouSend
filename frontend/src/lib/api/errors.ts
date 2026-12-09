@@ -26,6 +26,8 @@ export const errorCodes = [
 	'no_failed_deliveries',
 	'sender_not_allowed',
 	'provider_error',
+	'provider_credentials',
+	'provider_sender_unverified',
 	'confirmation_required',
 	'dry_run_locked',
 	'batches_running',

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	netmail "net/mail"
+	"slices"
 	"strings"
 	"time"
 
@@ -157,25 +158,64 @@ func (sg *SendGrid) Send(ctx context.Context, msg providers.Message) (providers.
 		return providers.Result{ProviderMessageID: msgID}, nil
 	}
 
+	// The status and the names of the fields SendGrid complains about are enough
+	// to tell a bad key (401) from an unverified sender (403, field "from"); the
+	// message texts are not logged, as they may quote an address.
+	fields := sendGridErrorFields(resp.Body)
+	sg.logger.Warn("sendgrid rejected the message",
+		"recipient_id", msg.RecipientID,
+		"status", resp.StatusCode,
+		"fields", strings.Join(fields, ","),
+	)
+
 	// rest.Client reads the whole response; cap what ends up in the error text.
 	detail := resp.Body
 	if len(detail) > maxErrorDetail {
 		detail = detail[:maxErrorDetail]
 	}
-	return providers.Result{}, classifyHTTPError(msg.RecipientID, resp.StatusCode, detail, header)
+	return providers.Result{}, classifyHTTPError(msg.RecipientID, resp.StatusCode, fields, detail, header)
+}
+
+// sendGridErrorFields returns the "field" of each error in a SendGrid error
+// body ({"errors":[{"message":"...","field":"from"}]}), "-" for an error
+// without one, and nothing when the body is not that shape.
+func sendGridErrorFields(body string) []string {
+	var parsed struct {
+		Errors []struct {
+			Field *string `json:"field"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal([]byte(body), &parsed) != nil {
+		return nil
+	}
+	fields := make([]string, 0, len(parsed.Errors))
+	for _, e := range parsed.Errors {
+		if e.Field == nil || *e.Field == "" {
+			fields = append(fields, "-")
+			continue
+		}
+		fields = append(fields, *e.Field)
+	}
+	return fields
 }
 
 // classifyHTTPError maps SendGrid HTTP status codes to permanent or transient errors.
 //
 // Classification (ADR-0008):
 //   - 429        → transient (rate limit), includes Retry-After if present
-//   - other 4xx  → permanent (bad request, auth, forbidden, etc.)
+//   - 401        → permanent, ErrCredentialsRejected (bad key, or the other region's key)
+//   - 403 "from" → permanent, ErrSenderNotVerified
+//   - other 4xx  → permanent (bad request, missing permission, IP access list, etc.)
 //   - 5xx        → transient (server error)
 //   - other      → permanent (unexpected, no point retrying)
-func classifyHTTPError(recipientID string, status int, detail string, header http.Header) error {
+func classifyHTTPError(recipientID string, status int, fields []string, detail string, header http.Header) error {
 	err := fmt.Errorf("send email to recipient %s: sendgrid returned HTTP %d: %s", recipientID, status, detail)
 
 	switch {
+	case status == http.StatusUnauthorized:
+		return providers.PermanentError(fmt.Errorf("%w: %w", providers.ErrCredentialsRejected, err))
+	case status == http.StatusForbidden && slices.Contains(fields, "from"):
+		return providers.PermanentError(fmt.Errorf("%w: %w", providers.ErrSenderNotVerified, err))
 	case status == 429:
 		retryAfter, _ := providers.ParseRetryAfter(header.Get("Retry-After"), time.Now())
 		if ra := header.Get("Retry-After"); ra != "" {

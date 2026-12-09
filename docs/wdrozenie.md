@@ -16,6 +16,35 @@ Co dostajesz po `docker compose up` w `deploy/`:
 
 Webhooki operatorów (`/providers/*`) Caddy kieruje prosto do API.
 
+## Najszybciej: skrypt z Windowsa
+
+`deploy/wdroz.ps1` robi wszystko z punktów 2–4 za jednym razem. Wymaga Docker Desktop
+i logowania na serwer kluczem SSH (bez hasła).
+
+1. Uruchom: `powershell -ExecutionPolicy Bypass -File deploy\wdroz.ps1 -Server root@203.0.113.10`.
+   Jeśli masz domenę z rekordem `A` na IP serwera, dodaj `-Domain szkola.example`. Adres
+   można też ustawić w zmiennych `DOYOUSEND_SERVER` i `DOYOUSEND_DOMAIN`. Nie wpisuj go do
+   pliku skryptu, bo plik jest w repozytorium.
+2. Bez domeny skrypt potrzebuje publicznego IPv4 serwera (z niego robi adres sslip.io).
+
+Skrypt buduje obrazy na Twoim komputerze (serwer niczego nie kompiluje) i wysyła je razem
+z `deploy/` i migracjami. Na serwerze `deploy/server-setup.sh`:
+
+- dodaje 2 GB swapu,
+- instaluje Dockera, jeśli go nie ma,
+- otwiera w zaporze SSH, 80 i 443 i włącza ufw (reguł dodanych wcześniej nie usuwa),
+- tworzy `deploy/.env` z losowymi hasłami, które nigdzie nie wyjeżdżają,
+- uruchamia aplikację i ustawia codzienną kopię zapasową o 2:30.
+
+Na końcu skrypt pyta o pierwsze konto administratora. Bez własnej domeny aplikacja dostaje
+adres `<ip-serwera>.sslip.io` z prawdziwym certyfikatem HTTPS. Ponowne uruchomienie
+skryptu to aktualizacja: najpierw robi kopię bazy, potem podmienia wersję.
+
+**Serwer z 1 GB RAM:** skrypt włącza `deploy/compose.lowmem.yml`, czyli limity pamięci dla
+każdego kontenera i Postgresa dostrojonego do małej maszyny. Robi to linia
+`COMPOSE_FILE=compose.yml:compose.lowmem.yml` w `deploy/.env`. Aplikacja zużywa przy pracy
+ok. 70–130 MB. Budowanie obrazów, które potrzebuje ok. 1 GB, odbywa się na Twoim komputerze.
+
 ## 1. Co jest potrzebne
 
 - Serwer z Linuksem (np. VPS): 2 GB RAM wystarczą. Przy 1 GB dodaj swap, bo budowa
