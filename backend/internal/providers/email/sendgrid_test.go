@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -642,5 +643,50 @@ func TestSendGrid_GetProfile_ContextCancelled(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
+	}
+}
+
+func TestSendGridErrorFields(t *testing.T) {
+	tests := []struct {
+		body string
+		want []string
+	}{
+		{`{"errors":[{"message":"The from address does not match a verified Sender Identity.","field":"from","help":null}]}`, []string{"from"}},
+		{`{"errors":[{"message":"The provided authorization grant is invalid, expired, or revoked","field":null,"help":null}]}`, []string{"-"}},
+		{`{"errors":[{"message":"a","field":"personalizations.0.to"},{"message":"b","field":"subject"}]}`, []string{"personalizations.0.to", "subject"}},
+		{`not json`, nil},
+		{``, nil},
+	}
+	for _, tt := range tests {
+		if got := sendGridErrorFields(tt.body); !slices.Equal(got, tt.want) {
+			t.Errorf("sendGridErrorFields(%q) = %v, want %v", tt.body, got, tt.want)
+		}
+	}
+}
+
+func TestClassifyHTTPErrorConfigurationMistakes(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   int
+		fields   []string
+		sentinel error
+	}{
+		{"wrong key or region", 401, []string{"-"}, providers.ErrCredentialsRejected},
+		{"unverified sender", 403, []string{"from"}, providers.ErrSenderNotVerified},
+		{"forbidden for another reason", 403, []string{"-"}, nil},
+		{"bad request", 400, []string{"subject"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := classifyHTTPError("r-1", tt.status, tt.fields, "{}", http.Header{})
+			if !providers.IsPermanent(err) {
+				t.Fatalf("error %v is not permanent", err)
+			}
+			for _, s := range []error{providers.ErrCredentialsRejected, providers.ErrSenderNotVerified} {
+				if got, want := errors.Is(err, s), s == tt.sentinel; got != want {
+					t.Errorf("errors.Is(err, %v) = %v, want %v", s, got, want)
+				}
+			}
+		})
 	}
 }

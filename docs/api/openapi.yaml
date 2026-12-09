@@ -1281,7 +1281,8 @@ paths:
         E-mail domyslnie na adres zalogowanego administratora; SMS wymaga numeru w "to".
         Respektuje DRY_RUN (wtedy dryRun=true i nic nie wychodzi). Tresc jest stala i identyczna
         w obu kanalach. Blad operatora -> 502 provider_error z opisem rodzaju bledu (bez surowej
-        odpowiedzi operatora).
+        odpowiedzi operatora); odrzucony klucz API lub login -> 502 provider_credentials,
+        niezweryfikowany adres nadawcy -> 502 provider_sender_unverified.
       requestBody:
         required: true
         content:
@@ -1966,6 +1967,8 @@ components:
             - self_lockout         # PATCH /users/{id}: administrator nie zablokuje ani nie zdegraduje siebie
             - not_supported        # operacja nieobslugiwana przez skonfigurowanego operatora (501)
             - provider_error       # blad komunikacji z zewnetrznym operatorem (502)
+            - provider_credentials # operator odrzucil klucz API albo login, np. zly region SendGrid (502)
+            - provider_sender_unverified # operator nie przyjmuje adresu nadawcy (502)
             - batch_running        # POST /batches/{id}/retry: wsad jest obecnie w trakcie wysylki (409)
             - confirmation_required   # PATCH /admin/settings: wlaczenie prawdziwej wysylki bez confirmLiveSending (409)
             - dry_run_locked          # PATCH /admin/settings: DRY_RUN_LOCK=true na serwerze (409)

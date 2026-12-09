@@ -748,3 +748,17 @@ func TestSMSAPI_GetProfile_ContextCancelled(t *testing.T) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
 }
+
+func TestSMSAPICredentialErrors(t *testing.T) {
+	for _, code := range []int{101, 102} {
+		if err := classifySMSAPIError("r-1", code, "auth"); !errors.Is(err, providers.ErrCredentialsRejected) || !providers.IsPermanent(err) {
+			t.Errorf("code %d = %v, want permanent ErrCredentialsRejected", code, err)
+		}
+	}
+	if err := classifySMSAPIError("r-1", 13, "bad number"); errors.Is(err, providers.ErrCredentialsRejected) {
+		t.Errorf("code 13 classified as rejected credentials: %v", err)
+	}
+	if err := classifyHTTPStatus("r-1", http.StatusUnauthorized, http.Header{}); !errors.Is(err, providers.ErrCredentialsRejected) {
+		t.Errorf("HTTP 401 = %v, want ErrCredentialsRejected", err)
+	}
+}
