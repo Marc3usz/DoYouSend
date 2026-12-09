@@ -1,0 +1,42 @@
+# Dodatek do compose.yml dla serwera z 1 GB RAM. Wlacza go linia w deploy/.env:
+#   COMPOSE_FILE=compose.yml:compose.lowmem.yml
+# (wdroz.ps1 dopisuje ja sam). Wtedy kazde `docker compose ...`, takze backup.sh
+# i restore.sh, uzywa tych limitow.
+#
+# Zmierzone zuzycie przy pracy: baza ok. 80 MB, interfejs ok. 40 MB, API ok. 10 MB.
+# Limity daja kilkukrotny zapas, a razem (ok. 900 MB) mieszcza sie w 1 GB RAM
+# plus 2 GB swapu, ktory zaklada server-setup.sh. Limit konczy tylko ten jeden
+# kontener (i Docker go podnosi), zamiast wywracac caly serwer.
+services:
+  db:
+    # Postgres dostrojony do malej maszyny i malej bazy (szkola: tysiace wierszy).
+    command:
+      - postgres
+      - -c
+      - shared_buffers=48MB
+      - -c
+      - effective_cache_size=192MB
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=30
+    mem_limit: 320m
+
+  migrate:
+    mem_limit: 96m
+
+  api:
+    environment:
+      # Garbage collector Go pilnuje sie ponizej limitu kontenera.
+      GOMEMLIMIT: 120MiB
+    mem_limit: 192m
+
+  web:
+    environment:
+      NODE_OPTIONS: --max-old-space-size=160
+    mem_limit: 256m
+
+  caddy:
+    mem_limit: 96m
