@@ -2,7 +2,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 COMPOSE := docker compose
 
-.PHONY: help doctor install start stop admin up down logs migrate seed create-admin import-notion dev-api dev-web build test test-integration check fmt lint-go lint-web
+.PHONY: help doctor install start stop admin up down logs migrate db-reset seed create-admin import-notion dev-api dev-web build test test-integration check fmt lint-go lint-web
 
 help: ## Lista dostepnych komend
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -39,6 +39,15 @@ logs: ## Logi kontenerow
 	$(COMPOSE) logs -f
 
 migrate: ## Stosuje migracje SQL z backend/migrations
+	@bash scripts/migrate.sh
+
+db-reset: ## Czysci baze z `make up`/`make start` i stosuje migracje od zera: make db-reset RESET=tak
+	@if [ "$(RESET)" != "tak" ]; then \
+		echo "To usuwa WSZYSTKIE dane z lokalnej bazy. Potwierdz: make db-reset RESET=tak"; \
+		exit 1; \
+	fi
+	$(COMPOSE) exec -T db psql -v ON_ERROR_STOP=1 -U doyousend -d doyousend \
+		-c "DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION doyousend;"
 	@bash scripts/migrate.sh
 
 seed: ## Wgrywa fikcyjne dane demonstracyjne

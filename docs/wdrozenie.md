@@ -108,6 +108,26 @@ Migracje bazy wykonają się same (usługa `migrate`). Gdy coś pójdzie nie tak
 poprzedniej wersji (`git checkout <poprzedni commit>`, znów `up -d --build --wait`). Jeśli
 nowa wersja zmieniła bazę, odtwórz też kopię sprzed aktualizacji.
 
+### Przejście na wersję 2.0 (schemat bazowy, grudzień 2026)
+
+Wersja 2.0 (odpowiedzi SMS i e-mail) ma nowy schemat bazy zamiast migracji 0001–0014. Usługa
+`migrate` rozpozna starą bazę i przerwie start z komunikatem. Na serwerze bez danych do
+zachowania wyczyść bazę i uruchom aplikację od nowa. Kasujesz wszystko z bazy, także ustawienia
+z panelu i konta, więc po starcie załóż administratora i wpisz ustawienia ponownie. Wolumen
+`apidata` z kluczem `settings.key` zostaje bez zmian.
+
+```bash
+cd /srv/doyousend/deploy
+./backup.sh                                   # na wszelki wypadek
+docker compose stop api web
+docker compose exec -T db psql -U doyousend -d doyousend \
+  -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION doyousend;"
+docker compose up -d --build --wait           # migrate zastosuje nowy schemat
+docker compose exec api create-admin -email ... -name ...
+```
+
+Lokalnie to samo robi `make db-reset RESET=tak`.
+
 ## 6. Gdy coś nie działa
 
 ```bash

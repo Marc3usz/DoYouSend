@@ -160,6 +160,18 @@ Zespół sam analizuje dostępne rozwiązania i decyduje, z jakich operatorów o
 
 Podczas budowy należy korzystać z konfiguracji testowej. Podłączenie prawdziwych danych odbiorców i produkcyjnej wysyłki wymaga przeglądu rozwiązania oraz zgody opiekuna projektu.
 
+## **Rozszerzenie zakresu: komunikacja dwukierunkowa (grudzień 2026)**
+
+Zespół świadomie poszerzył zakres ponad wymagania powyżej. Pozostałe wymagania obowiązują bez zmian, w tym identyczna treść e-maila i SMS-a oraz zgoda opiekuna na produkcyjną wysyłkę.
+
+* Odbiorca może odpowiedzieć na wiadomość SMS-em albo e-mailem. Odpowiedź trafia do wątku rozmowy w systemie.
+* Odpowiedzi widzi autor wysyłki i administrator. Administrator może przekazać rozmowę innej osobie.
+* Pracownik może odpisać z systemu: odpowiedź wychodzi tym samym kanałem (rozmowa 1:1).
+* Odpowiedzi e-mail mogą też trafiać do skrzynki nadawcy. Sposób kierowania odpowiedzi i powiadomień ustawia administrator: globalnie, dla adresu nadawcy, użytkownika i pojedynczej wysyłki.
+* Odbiorca może zrezygnować z SMS-ów słowem kluczowym (np. STOP). Kolejne wysyłki pomijają ten kanał.
+* Bramka SMS: SMSPlanet z numerem dwukierunkowym (2WAY). Odpowiedzi e-mail odbiera SendGrid Inbound Parse.
+* Odpowiedzi mogą zawierać dane wrażliwe. Dostęp mają tylko właściciel rozmowy i administrator, a treści są usuwane po okresie retencji ustawionym w panelu.
+
 ## **Bezpieczeństwo**
 
 * Dostęp do systemu mogą mieć wyłącznie upoważnieni użytkownicy.  

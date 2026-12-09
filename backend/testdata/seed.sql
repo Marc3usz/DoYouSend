@@ -5,7 +5,7 @@
 INSERT INTO users (email, full_name, role, password_hash) VALUES
   ('dyrektor@example.test', 'Anna Testowa',  'sender', 'do-ustawienia-lokalnie'),
   ('admin@example.test',    'Piotr Przykladowy', 'admin',  'do-ustawienia-lokalnie')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT ((lower(email))) DO NOTHING;
 
 -- Celowo sa tu osoby bez e-maila, bez telefonu i z blednym numerem: ekrany odbiorcow
 -- i podglad wyboru musza takie braki pokazac (description.md). Bledny numer ('500-100')

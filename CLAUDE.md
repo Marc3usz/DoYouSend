@@ -70,6 +70,9 @@ These cause the merge conflicts that actually hurt with parallel Claude sessions
 
 - `backend/migrations/*.sql` — **never renumber or edit an applied migration.** Always add a new
   file `NNNN_description.sql` with the next free number; if two people race, the later PR renumbers.
+  `scripts/migrate.sh` stores a sha256 per file and refuses a changed file or an unknown version.
+  The 2.0 baseline (2026-12, two-way redesign) replaced 0001–0014 once, because there was no
+  production data; that exception does not repeat. Stale local DBs: `make db-reset RESET=tak`.
 - `docs/api/openapi.yaml` — the contract between backend and frontend. Change it in its own small
   PR, announce it, then implement against it.
 - `backend/internal/platform/**`, `go.mod`, `frontend/package.json`, `Makefile`, `.github/workflows/**`.

@@ -9,7 +9,9 @@ Go 1.24 API + delivery worker. Read the root `CLAUDE.md` first; this file adds t
   it in a separate small PR, keep the surface small.**
 - `internal/<domain>` — one package per domain (see the package doc comment in each for its
   scope and owner). A domain package owns its own storage access, HTTP handlers and tests.
-- `migrations/` — numbered SQL. Append only; never edit an applied file.
+- `migrations/` — numbered SQL. Append only; never edit an applied file (`scripts/migrate.sh`
+  checks a sha256 per file). `0001_init.sql` is the 2.0 baseline; no business triggers — status
+  lifecycles live in Go.
 - `testdata/` — fictional fixtures only (`@example.test`, `+48 500 100 1xx`).
 
 ## Rules
