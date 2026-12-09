@@ -683,7 +683,7 @@ func TestClassifyHTTPErrorConfigurationMistakes(t *testing.T) {
 				t.Fatalf("error %v is not permanent", err)
 			}
 			for _, s := range []error{providers.ErrCredentialsRejected, providers.ErrSenderNotVerified} {
-				if got, want := errors.Is(err, s), s == tt.sentinel; got != want {
+				if got, want := errors.Is(err, s), errors.Is(tt.sentinel, s); got != want {
 					t.Errorf("errors.Is(err, %v) = %v, want %v", s, got, want)
 				}
 			}
