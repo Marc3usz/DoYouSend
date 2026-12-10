@@ -42,3 +42,8 @@ Thumbs.db
 # .claude/settings.json jest wspolny dla zespolu i JEST commitowany.
 .claude/settings.local.json
 .claude/history/
+
+# --- Next.js (makiety w katalogu glownym; budowane lokalnie, nie commitujemy) ---
+.next/
+next-env.d.ts
+tsconfig.tsbuildinfo
