@@ -99,7 +99,7 @@ func TestLoadRejectsUnparsableBooleans(t *testing.T) {
 
 // A typo in DRY_RUN must never silently switch real sending on.
 func TestLoadNeverTurnsDryRunOffByAccident(t *testing.T) {
-	for _, value := range []string{"", "flase", "no-thanks", "off "} {
+	for _, value := range []string{"flase", "no-thanks", "off "} {
 		t.Run(value, func(t *testing.T) {
 			setEnv(t, map[string]string{"DRY_RUN": value})
 

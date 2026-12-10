@@ -1,6 +1,6 @@
-// Contract tests of the thin API wrappers: each one must hit the endpoint of
-// docs/api/openapi.yaml with the right method, path, query and body. A typo
-// here would only show up as a 404 in the browser.
+// Contract tests of the thin API wrappers: each one must call the endpoint written down
+// here (kept in line with docs/api/openapi.yaml by hand; this file does not read it) with
+// the right method, path, query and body. A typo would only show up as a 404 in the browser.
 import { describe, expect, it } from 'vitest';
 import {
 	createUser,
@@ -21,6 +21,8 @@ import {
 import {
 	addGroupMembers,
 	createGroup,
+	type GroupInput,
+	type RecipientSelection,
 	deleteGroup,
 	getGroup,
 	listGroupMembers,
@@ -44,7 +46,8 @@ import {
 	listDuplicates,
 	listRecipients,
 	lookupRecipients,
-	updateRecipient
+	updateRecipient,
+	type RecipientInput
 } from './recipients';
 import {
 	addSenderAddress,
@@ -84,6 +87,23 @@ function only(calls: Recorded[]): Recorded {
 	if (!call) throw new Error('no request was sent');
 	return call;
 }
+
+// Complete payloads: a new required field in GroupInput or RecipientInput must break
+// compilation here, not slip through a cast.
+const groupInput: GroupInput = { name: 'Rada rodziców', description: 'Rodzice klasy 3A' };
+const recipientInput: RecipientInput = {
+	firstName: 'Anna',
+	lastName: 'Testowa',
+	email: 'anna@example.test',
+	phone: '+48500100101',
+	type: 'parent',
+	classes: ['3A']
+};
+const selection: RecipientSelection = {
+	groupIds: ['00000000-0000-4000-8000-0000000000a1'],
+	recipientIds: [],
+	excludedRecipientIds: []
+};
 
 const ID = '00000000-0000-4000-8000-000000000001';
 const TRICKY = 'a/b c?d#e'; // must be escaped into one path segment
@@ -179,17 +199,17 @@ const cases: Case[] = [
 	},
 	{
 		name: 'createGroup',
-		call: (f) => createGroup({ name: 'Rada rodziców' } as never, f),
+		call: (f) => createGroup(groupInput, f),
 		method: 'POST',
 		url: '/api/groups',
-		body: { name: 'Rada rodziców' }
+		body: groupInput
 	},
 	{
 		name: 'updateGroup',
-		call: (f) => updateGroup(ID, { name: 'Nowa' } as never, f),
+		call: (f) => updateGroup(ID, { ...groupInput, name: 'Nowa' }, f),
 		method: 'PUT',
 		url: `/api/groups/${ID}`,
-		body: { name: 'Nowa' }
+		body: { ...groupInput, name: 'Nowa' }
 	},
 	{
 		name: 'deleteGroup',
@@ -219,11 +239,10 @@ const cases: Case[] = [
 	},
 	{
 		name: 'resolveSelection',
-		call: (f) =>
-			resolveSelection({ groupIds: [ID], recipientIds: [], excludedRecipientIds: [] } as never, f),
+		call: (f) => resolveSelection(selection, f),
 		method: 'POST',
 		url: '/api/groups/resolve',
-		body: { groupIds: [ID], recipientIds: [], excludedRecipientIds: [] }
+		body: selection
 	},
 	// messages
 	{
@@ -268,17 +287,17 @@ const cases: Case[] = [
 	},
 	{
 		name: 'createRecipient',
-		call: (f) => createRecipient({ firstName: 'A', lastName: 'B' } as never, f),
+		call: (f) => createRecipient(recipientInput, f),
 		method: 'POST',
 		url: '/api/recipients',
-		body: { firstName: 'A', lastName: 'B' }
+		body: recipientInput
 	},
 	{
 		name: 'updateRecipient',
-		call: (f) => updateRecipient(ID, { firstName: 'C' } as never, f),
+		call: (f) => updateRecipient(ID, { ...recipientInput, firstName: 'Celina' }, f),
 		method: 'PUT',
 		url: `/api/recipients/${ID}`,
-		body: { firstName: 'C' }
+		body: { ...recipientInput, firstName: 'Celina' }
 	},
 	{
 		name: 'deleteRecipient',
@@ -356,7 +375,7 @@ describe('API wrappers hit the documented endpoint', () => {
 
 	it('sends JSON bodies as application/json and bodiless calls without a content type', async () => {
 		const withBody = recorder({});
-		await createGroup({ name: 'X' } as never, withBody.fetch);
+		await createGroup(groupInput, withBody.fetch);
 		const withoutBody = recorder({});
 		await listGroups(withoutBody.fetch);
 
@@ -505,7 +524,7 @@ describe('listAllRecipients', () => {
 			return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
 		};
 
-		await listAllRecipients({ issue: 'email' } as never, fake);
+		await listAllRecipients({ issue: 'email' }, fake);
 
 		expect(new URL(urls[0] ?? '', 'http://x').searchParams.get('issue')).toBe('email');
 	});

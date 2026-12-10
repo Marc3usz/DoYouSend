@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiOrigin, forwardedHeaders, relayedHeaders } from './backend';
+
+// A mutable stand-in for $env/dynamic/public, so apiOrigin() reads what each test sets.
+const mocked = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
+vi.mock('$env/dynamic/public', () => mocked);
 
 describe('forwardedHeaders', () => {
 	it.each([
@@ -59,8 +63,28 @@ describe('relayedHeaders', () => {
 });
 
 describe('apiOrigin', () => {
-	it('has no trailing slash', () => {
-		expect(apiOrigin()).not.toMatch(/\/$/);
-		expect(apiOrigin()).toMatch(/^https?:\/\//);
+	beforeEach(() => {
+		mocked.env = {};
+	});
+
+	it('falls back to the local backend when PUBLIC_API_URL is not set', () => {
+		expect(apiOrigin()).toBe('http://localhost:8080');
+	});
+
+	it('falls back too when PUBLIC_API_URL is empty', () => {
+		mocked.env.PUBLIC_API_URL = '';
+
+		expect(apiOrigin()).toBe('http://localhost:8080');
+	});
+
+	it.each([
+		['http://api.example.test', 'http://api.example.test'],
+		['http://api.example.test/', 'http://api.example.test'],
+		['http://api.example.test///', 'http://api.example.test'],
+		['https://api.example.test:8443/base/', 'https://api.example.test:8443/base']
+	])('turns %s into %s: callers append a path that starts with a slash', (configured, expected) => {
+		mocked.env.PUBLIC_API_URL = configured;
+
+		expect(apiOrigin()).toBe(expected);
 	});
 });

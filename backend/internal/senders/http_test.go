@@ -103,6 +103,9 @@ func TestMyOptions(t *testing.T) {
 		rec := env.do(http.MethodGet, "/api/me/senders", "")
 
 		items, _ := jsonBody(t, rec)["items"].([]any)
+		if len(items) != 2 {
+			t.Fatalf("items = %v, want shared and own", items)
+		}
 		own := items[1].(map[string]any)
 		if own["usable"] != false || own["reason"] != string(ReasonDomainNotAuthenticated) {
 			t.Errorf("own = %v, want unusable with domain_not_authenticated", own)

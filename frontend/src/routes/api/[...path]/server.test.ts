@@ -51,7 +51,8 @@ describe('/api relay', () => {
 		['DELETE', DELETE]
 	])('relays a %s with its method and body bytes', async (method, handler) => {
 		const sent = stubBackend(() => new Response(null, { status: 204 }));
-		const payload = '{"body":"  Treść\\r\\n  "}';
+		// Real CR, LF, tab, padding and characters outside GSM-7: the relay must not touch the bytes.
+		const payload = '{"body":"  Treść 😀\r\n\t  "}';
 
 		await handler(
 			relayEvent('/api/groups/1', {
@@ -64,7 +65,7 @@ describe('/api relay', () => {
 		expect(sent[0]?.init.method).toBe(method);
 		const body = sent[0]?.init.body;
 		expect(body).toBeInstanceOf(ArrayBuffer);
-		expect(new TextDecoder().decode(body as ArrayBuffer)).toBe(payload);
+		expect(new Uint8Array(body as ArrayBuffer)).toEqual(new TextEncoder().encode(payload));
 	});
 
 	it('keeps a multipart import byte for byte, with its boundary', async () => {

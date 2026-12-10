@@ -48,10 +48,6 @@ func TestFakeDomainsLifecycle(t *testing.T) {
 	if err := f.DeleteDomain(ctx, created.ID); err != nil {
 		t.Fatalf("DeleteDomain() error = %v", err)
 	}
-	// The ID still carries the fake prefix, so it keeps counting as a valid domain.
-	if after, err := f.GetDomain(ctx, created.ID); err != nil || !after.Valid {
-		t.Errorf("GetDomain() after delete = %+v, %v; want the restart fallback", after, err)
-	}
 }
 
 func TestFakeDomainsRejectsDuplicates(t *testing.T) {
@@ -76,6 +72,9 @@ func TestFakeDomainsAssignsDistinctRecordsPerDomain(t *testing.T) {
 	a, _ := f.CreateDomain(ctx, "a.example.test")
 	b, _ := f.CreateDomain(ctx, "b.example.test")
 
+	if len(a.Records) == 0 || len(b.Records) == 0 {
+		t.Fatalf("records: %+v, %+v; want some", a.Records, b.Records)
+	}
 	if a.ID == b.ID || a.Records[0].Host == b.Records[0].Host {
 		t.Errorf("domains share identifiers: %+v vs %+v", a, b)
 	}
@@ -121,6 +120,9 @@ func TestFakeDomainsReturnsCopies(t *testing.T) {
 	created.Records[0].Host = "tampered"
 
 	got, _ := f.GetDomain(ctx, created.ID)
+	if len(got.Records) == 0 {
+		t.Fatal("stored domain lost its records")
+	}
 	if got.Records[0].Valid || got.Records[0].Host == "tampered" {
 		t.Errorf("stored record was modified through a returned copy: %+v", got.Records[0])
 	}

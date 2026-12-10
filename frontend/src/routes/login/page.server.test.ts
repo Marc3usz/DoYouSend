@@ -137,6 +137,19 @@ describe('login action', () => {
 		await expect(action()(event)).resolves.toMatchObject({ status: 503 });
 	});
 
+	it('blames the server when the backend cannot be reached at all', async () => {
+		const unreachable: typeof globalThis.fetch = async () => {
+			throw new TypeError('fetch failed');
+		};
+		const { event, cookies } = actionEvent(
+			{ email: 'admin@example.test', password: 'x' },
+			unreachable
+		);
+
+		await expect(action()(event)).resolves.toMatchObject({ status: 503 });
+		expect(cookies.set).not.toHaveBeenCalled();
+	});
+
 	it('sets a hardened session cookie and redirects on success', async () => {
 		const { event, cookies } = actionEvent(
 			{ email: 'admin@example.test', password: 'haslo-admina-123' },
