@@ -11,9 +11,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Marc3usz/DoYouSend/backend/internal/platform/httpx"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/email"
@@ -189,6 +193,8 @@ type Admin struct {
 	kick   func()
 	logger *slog.Logger
 	audit  func(ctx context.Context, action, entityID string)
+	// DryRun enables the answer simulator (nothing real is sent then).
+	DryRun func() bool
 }
 
 // NewAdmin returns the admin handlers; audit records a reprocess.
@@ -206,7 +212,98 @@ func NewAdmin(store *PGStore, kick func(), audit func(ctx context.Context, actio
 func (a *Admin) Register(mux *http.ServeMux, guard func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("GET /api/admin/inbound-events", guard(a.list))
 	mux.HandleFunc("POST /api/admin/inbound-events/{id}/reprocess", guard(a.reprocess))
+	mux.HandleFunc("POST /api/admin/simulate/inbound", guard(a.simulate))
 }
+
+type simulateJSON struct {
+	Channel string `json:"channel"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Subject string `json:"subject"`
+	Text    string `json:"text"`
+}
+
+// simulate stores a made-up answer as if a provider had sent it, so the whole
+// path (processor, correlation, notifications) can be tried without a gateway.
+// Only under DRY_RUN: a simulated answer could otherwise trigger real e-mails.
+func (a *Admin) simulate(w http.ResponseWriter, r *http.Request) {
+	if a.DryRun == nil || !a.DryRun() {
+		http.NotFound(w, r)
+		return
+	}
+	var req simulateJSON
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.Error(w, http.StatusBadRequest, httpx.ErrorBody{Code: "invalid_request", Message: "expected JSON"})
+		return
+	}
+	req.From, req.To, req.Text = strings.TrimSpace(req.From), strings.TrimSpace(req.To), strings.TrimSpace(req.Text)
+	if strings.ContainsAny(req.From+req.To+req.Subject, "\r\n") {
+		httpx.Error(w, http.StatusBadRequest, httpx.ErrorBody{Code: "invalid_input", Message: "addresses and subject are single lines"})
+		return
+	}
+	if req.From == "" || req.Text == "" {
+		httpx.Error(w, http.StatusBadRequest, httpx.ErrorBody{Code: "invalid_input", Message: "from and text are required",
+			Fields: []httpx.FieldError{{Field: "from", Message: "required"}, {Field: "text", Message: "required"}}})
+		return
+	}
+	nonce := strconv.FormatInt(time.Now().UnixNano(), 36)
+	var (
+		kind, ctype string
+		payload     []byte
+	)
+	switch req.Channel {
+	case "sms":
+		form := url.Values{"from": {req.From}, "to": {req.To}, "text": {req.Text}}
+		env, err := json.Marshal(smsEnvelope{Method: http.MethodPost,
+			Body: base64.StdEncoding.EncodeToString([]byte(form.Encode()))})
+		if err != nil {
+			httpx.Error(w, http.StatusInternalServerError, httpx.ErrorBody{Code: "internal", Message: "internal error"})
+			return
+		}
+		kind, ctype, payload = KindInboundSMS, "application/x-www-form-urlencoded", env
+	case "email":
+		subject := req.Subject
+		if subject == "" {
+			subject = "Re: wiadomość"
+		}
+		raw := strings.Join([]string{
+			"From: " + req.From,
+			"To: " + req.To,
+			"Subject: " + mime.QEncoding.Encode("utf-8", subject),
+			"Message-ID: <sim-" + nonce + "@doyousend.invalid>",
+			"MIME-Version: 1.0",
+			"Content-Type: text/plain; charset=utf-8",
+			"Content-Transfer-Encoding: 8bit",
+			"",
+			req.Text, "",
+		}, "\r\n")
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("email", raw)
+		_ = mw.WriteField("SPF", "pass")
+		if err := mw.Close(); err != nil {
+			httpx.Error(w, http.StatusInternalServerError, httpx.ErrorBody{Code: "internal", Message: "internal error"})
+			return
+		}
+		kind, ctype, payload = KindInboundEmail, mw.FormDataContentType(), buf.Bytes()
+	default:
+		httpx.Error(w, http.StatusBadRequest, httpx.ErrorBody{Code: "invalid_input", Message: "channel is email or sms",
+			Fields: []httpx.FieldError{{Field: "channel", Message: "email or sms"}}})
+		return
+	}
+	id, _, err := a.store.Insert(r.Context(), ProviderSimulator, kind, "sim:"+nonce, ctype, payload)
+	if err != nil {
+		a.logger.Error("store simulated answer", "err", err)
+		httpx.Error(w, http.StatusInternalServerError, httpx.ErrorBody{Code: "internal", Message: "internal error"})
+		return
+	}
+	a.audit(r.Context(), "inbound_simulated", strconv.FormatInt(id, 10))
+	a.kick()
+	httpx.JSON(w, http.StatusAccepted, map[string]int64{"eventId": id})
+}
+
+// ProviderSimulator marks answers made up in the admin panel (DRY_RUN only).
+const ProviderSimulator = "simulator"
 
 func (a *Admin) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()

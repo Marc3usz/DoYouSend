@@ -196,7 +196,7 @@ func (p *Processor) handle(ctx context.Context, ev Event) (string, error) {
 		return fmt.Sprintf("statuses:%d", matched), nil
 	case ev.Kind == KindInboundSMS:
 		return p.inboundSMS(ctx, ev)
-	case ev.Provider == "sendgrid" && ev.Kind == KindInboundEmail:
+	case (ev.Provider == "sendgrid" || ev.Provider == ProviderSimulator) && ev.Kind == KindInboundEmail:
 		return p.inboundEmail(ctx, ev)
 	default:
 		return "", permanent{"no parser for " + ev.Provider + "/" + ev.Kind}
