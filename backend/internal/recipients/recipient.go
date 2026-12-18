@@ -29,8 +29,13 @@ type Recipient struct {
 	// ContactPreference is the channel the recipient would rather get messages
 	// on; empty means no preference (see TargetChannels).
 	ContactPreference ContactPreference
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// EmailOptedOut and SMSOptedOut: the person asked to get nothing more on
+	// that channel (e.g. replied STOP). Campaigns skip the channel; replies from
+	// them still reach their conversation.
+	EmailOptedOut bool
+	SMSOptedOut   bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // Validate checks a Recipient against the data-quality rules from description.md:

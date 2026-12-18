@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	netmail "net/mail"
 	"slices"
@@ -136,7 +137,14 @@ func (sg *SendGrid) Send(ctx context.Context, msg providers.Message) (providers.
 
 	resp, err := sg.client.SendWithContext(ctx, req)
 	if err != nil {
-		return providers.Result{}, providers.TransientError(
+		// The request may have reached SendGrid before the connection broke:
+		// resending on our own could deliver the e-mail twice.
+		if isDialError(err) {
+			return providers.Result{}, providers.TransientError(
+				fmt.Errorf("send email to recipient %s: %w", msg.RecipientID, err),
+			)
+		}
+		return providers.Result{}, providers.UncertainError(
 			fmt.Errorf("send email to recipient %s: %w", msg.RecipientID, err),
 		)
 	}
@@ -294,7 +302,20 @@ func (sg *SendGrid) buildRequest(msg providers.Message) rest.Request {
 			OpenTracking:  &mail.OpenTrackingSetting{Enable: boolPtr(false)},
 		}).
 		SetCustomArg("recipient_id", msg.RecipientID)
+	if msg.DeliveryID != "" {
+		m.SetCustomArg("delivery_id", msg.DeliveryID)
+	}
 	m.Subject = msg.Subject
+	// Our own Message-ID lets a reply's In-Reply-To find the conversation.
+	if msg.MessageID != "" {
+		m.SetHeader("Message-ID", msg.MessageID)
+	}
+	if msg.InReplyTo != "" {
+		m.SetHeader("In-Reply-To", msg.InReplyTo)
+	}
+	if len(msg.References) > 0 {
+		m.SetHeader("References", strings.Join(msg.References, " "))
+	}
 
 	if !msg.ReplyTo.IsZero() {
 		m.SetReplyTo(mail.NewEmail(msg.ReplyTo.Name, msg.ReplyTo.Email))
@@ -373,4 +394,15 @@ func (sg *SendGrid) GetProfile(ctx context.Context) (Profile, error) {
 		ResetFrequency: data.ResetFrequency,
 		NextReset:      data.NextReset,
 	}, nil
+}
+
+// isDialError reports whether err happened before a connection to SendGrid
+// existed, so nothing can have been sent.
+func isDialError(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return true
+	}
+	var dns *net.DNSError
+	return errors.As(err, &dns)
 }

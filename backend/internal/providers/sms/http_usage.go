@@ -76,7 +76,7 @@ func HandleUsageStats(store UsageStore, pricePerPartMilli int64, logger *slog.Lo
 			return
 		}
 
-		filter := UsageFilter{}
+		filter := UsageFilter{ReplyPriceMilli: pricePerPartMilli}
 		q := r.URL.Query()
 
 		if bID := strings.TrimSpace(q.Get("batch_id")); bID != "" {

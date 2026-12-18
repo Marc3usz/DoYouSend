@@ -1,4 +1,4 @@
-package delivery
+package campaigns
 
 import (
 	"context"
@@ -87,7 +87,13 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if req.ReplyRouting != "" && !ReplyRouting(req.ReplyRouting).Valid() {
+		invalidInput(w, "replyRouting", "must be app_only, app_and_mailbox or mailbox_only")
+		return
+	}
 	batch, replayed, err := h.svc.Start(r.Context(), Draft{
+		AllowReplies:       req.AllowReplies,
+		ReplyRouting:       ReplyRouting(req.ReplyRouting),
 		Subject:            req.Subject,
 		Body:               req.Body,
 		Channels:           channels,
@@ -135,8 +141,6 @@ func (h *Handler) sendError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusUnprocessableEntity, httpx.ErrorBody{Code: "no_recipients", Message: ErrNoRecipients.Error()})
 	case errors.Is(err, ErrInvalidKey):
 		invalidInput(w, "Idempotency-Key", "a new UUID is required for every confirmation")
-	case errors.Is(err, ErrShuttingDown):
-		httpx.Error(w, http.StatusServiceUnavailable, httpx.ErrorBody{Code: "internal", Message: ErrShuttingDown.Error()})
 	case errors.Is(err, ErrIdempotencyConflict):
 		httpx.Error(w, http.StatusConflict, httpx.ErrorBody{Code: "idempotency_conflict", Message: ErrIdempotencyConflict.Error()})
 	case errors.Is(err, ErrSenderNotAllowed):
@@ -255,8 +259,6 @@ func (h *Handler) retry(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusConflict, httpx.ErrorBody{Code: "no_failed_deliveries", Message: "batch has no failed deliveries to retry"})
 		case errors.Is(err, ErrSenderNotAllowed):
 			httpx.Error(w, http.StatusConflict, httpx.ErrorBody{Code: "sender_not_allowed", Message: "the batch author may no longer send from this batch's address"})
-		case errors.Is(err, ErrShuttingDown):
-			httpx.Error(w, http.StatusServiceUnavailable, httpx.ErrorBody{Code: "internal", Message: ErrShuttingDown.Error()})
 		case errors.Is(err, ErrBatchNotFound):
 			httpx.Error(w, http.StatusNotFound, httpx.ErrorBody{Code: "not_found", Message: ErrBatchNotFound.Error()})
 		default:
@@ -300,6 +302,9 @@ type (
 		RespectPreferences bool          `json:"respectPreferences,omitempty"`
 		Selection          selectionJSON `json:"selection"`
 		SenderID           string        `json:"senderId,omitempty"`
+		// AllowReplies and ReplyRouting override the reply policy for this campaign.
+		AllowReplies *bool  `json:"allowReplies,omitempty"`
+		ReplyRouting string `json:"replyRouting,omitempty"`
 	}
 	addressJSON struct {
 		Email string `json:"email"`
@@ -338,6 +343,11 @@ type (
 		From        *addressJSON `json:"from"`
 		RetryCount  int          `json:"retryCount"`
 		LastRetryAt *time.Time   `json:"lastRetryAt"`
+		// Two-way extension: the frozen reply policy and how many replies came in.
+		AllowReplies bool   `json:"allowReplies"`
+		ReplyRouting string `json:"replyRouting"`
+		SMSTwoWay    bool   `json:"smsTwoWay"`
+		ReplyCount   int    `json:"replyCount"`
 	}
 	batchPageJSON struct {
 		Items []batchSummaryJSON `json:"items"`
@@ -355,18 +365,20 @@ type (
 		UncertainCount int `json:"uncertainCount"`
 	}
 	batchRecipientJSON struct {
-		RecipientID  string         `json:"recipientId"`
-		FirstName    string         `json:"firstName"`
-		LastName     string         `json:"lastName"`
-		RenderedBody *string        `json:"renderedBody"`
-		Partial      bool           `json:"partial"`
-		Unreachable  bool           `json:"unreachable"`
-		Deliveries   []deliveryJSON `json:"deliveries"`
+		RecipientID string `json:"recipientId"`
+		// ConversationID links the history to the recipient's conversation.
+		ConversationID string         `json:"conversationId,omitempty"`
+		FirstName      string         `json:"firstName"`
+		LastName       string         `json:"lastName"`
+		RenderedBody   *string        `json:"renderedBody"`
+		Partial        bool           `json:"partial"`
+		Unreachable    bool           `json:"unreachable"`
+		Deliveries     []deliveryJSON `json:"deliveries"`
 	}
 	// deliveryJSON has no address or number: history shows who and how, not contacts.
 	deliveryJSON struct {
 		Channel  string  `json:"channel"`
-		Status   Status  `json:"status"`
+		Status   string  `json:"status"`
 		Parts    int     `json:"parts"`
 		Attempts int     `json:"attempts"`
 		Error    *string `json:"error"`
@@ -399,6 +411,10 @@ func toSummaryJSON(b Batch) batchSummaryJSON {
 		Channels:           channelNames(b.Channels),
 		RespectPreferences: b.RespectPreferences,
 		RetryCount:         b.RetryCount,
+		AllowReplies:       b.Policy.AllowReplies,
+		ReplyRouting:       string(b.Policy.Routing),
+		SMSTwoWay:          b.Policy.SMSTwoWay,
+		ReplyCount:         b.Replies,
 	}
 	if !b.FinishedAt.IsZero() {
 		finished := b.FinishedAt
@@ -428,7 +444,7 @@ func toDetailJSON(b Batch) batchDetailJSON {
 	out.RetryableCount, out.UncertainCount = b.Plan.RetryCounts()
 	for _, r := range b.Plan.Recipients {
 		rj := batchRecipientJSON{
-			RecipientID: r.RecipientID, FirstName: r.FirstName, LastName: r.LastName,
+			RecipientID: r.RecipientID, ConversationID: r.ConversationID, FirstName: r.FirstName, LastName: r.LastName,
 			Partial: r.Partial, Unreachable: r.Unreachable,
 			Deliveries: make([]deliveryJSON, 0, len(r.Deliveries)),
 		}
@@ -437,8 +453,8 @@ func toDetailJSON(b Batch) batchDetailJSON {
 			rj.RenderedBody = &body
 		}
 		for _, d := range r.Deliveries {
-			dj := deliveryJSON{Channel: string(d.Channel), Status: d.Status, Parts: d.Parts, Attempts: d.Attempts,
-				Simulated: providers.Simulated(d.ProviderMessageID)}
+			dj := deliveryJSON{Channel: string(d.Channel), Status: apiStatus(d.Status), Parts: d.Parts, Attempts: d.Attempts,
+				Simulated: d.Simulated}
 			if d.Error != "" {
 				msg := d.Error
 				dj.Error = &msg

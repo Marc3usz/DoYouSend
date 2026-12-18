@@ -175,6 +175,8 @@ func TestBuildRFC822(t *testing.T) {
 		"Zebranie z rodzicami — klasa 3A",
 		"Zapraszamy na zebranie",
 		msgID,
+		"<parent-reply@example.test>",
+		[]string{"<parent-reply@example.test>"},
 	)
 
 	tests := []struct {
@@ -188,8 +190,10 @@ func TestBuildRFC822(t *testing.T) {
 		{"has Date header", "Date: "},
 		{"has Content-Type", "Content-Type: text/plain; charset=utf-8"},
 		{"has body", "Zapraszamy na zebranie"},
+		{"has In-Reply-To", "In-Reply-To: <parent-reply@example.test>"},
+		{"has References", "References: <parent-reply@example.test>"},
 	}
-	if strings.Contains(got, "Reply-To:") {
+	if strings.Contains(got, "\nReply-To:") {
 		t.Errorf("empty replyTo still wrote a Reply-To header:\n%s", got)
 	}
 

@@ -53,7 +53,8 @@ func NewPGStore(pool *pgxpool.Pool) *PGStore {
 // the statement, so writers set Recipient.Classes themselves.
 const recipientColumns = `id::text, first_name, last_name, coalesce(email, ''), coalesce(phone, ''), type::text,
 	coalesce((SELECT array_agg(c.class_name) FROM recipient_classes c WHERE c.recipient_id = recipients.id), '{}'),
-	coalesce(contact_preference, ''), created_at, updated_at`
+	coalesce(contact_preference::text, ''), email_opted_out_at IS NOT NULL, sms_opted_out_at IS NOT NULL,
+	created_at, updated_at`
 
 // FindContacts implements Store.
 func (s *PGStore) FindContacts(ctx context.Context, emails, phones []string) (ExistingContacts, error) {
@@ -119,7 +120,7 @@ func (s *PGStore) CreateRecipients(ctx context.Context, rs []Recipient) error {
 	// refuse them anyway).
 	_, err := s.pool.Exec(ctx, `
 		WITH input AS (
-			SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::recipient_type[], $6::text[], $7::text[])
+			SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::recipient_type[], $6::text[], $7::channel[])
 				AS t(first_name, last_name, email, phone, type, classes, contact_preference)
 		), inserted AS (
 			INSERT INTO recipients (first_name, last_name, email, phone, type, contact_preference)
@@ -230,7 +231,7 @@ func (s *PGStore) CreateRecipient(ctx context.Context, r Recipient) (Recipient, 
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			INSERT INTO recipients (first_name, last_name, email, phone, type, contact_preference)
-			VALUES ($1, $2, $3, $4, $5::recipient_type, $6)
+			VALUES ($1, $2, $3, $4, $5::recipient_type, $6::channel)
 			RETURNING `+recipientColumns,
 			r.FirstName, r.LastName, nullable(r.Email), nullable(r.Phone), string(r.Type), nullable(string(r.ContactPreference)))
 		if err != nil {
@@ -259,7 +260,7 @@ func (s *PGStore) UpdateRecipient(ctx context.Context, r Recipient) (Recipient, 
 		rows, err := tx.Query(ctx, `
 			UPDATE recipients
 			SET first_name = $2, last_name = $3, email = $4, phone = $5, type = $6::recipient_type,
-			    contact_preference = $7, updated_at = now()
+			    contact_preference = $7::channel, updated_at = now()
 			WHERE id = $1
 			RETURNING `+recipientColumns,
 			ids[0], r.FirstName, r.LastName, nullable(r.Email), nullable(r.Phone), string(r.Type),
@@ -337,7 +338,8 @@ func (s *PGStore) query(ctx context.Context, sql string, args ...any) ([]Recipie
 func scanRecipient(row pgx.CollectableRow) (Recipient, error) {
 	var r Recipient
 	var typ, pref string
-	err := row.Scan(&r.ID, &r.FirstName, &r.LastName, &r.Email, &r.Phone, &typ, &r.Classes, &pref, &r.CreatedAt, &r.UpdatedAt)
+	err := row.Scan(&r.ID, &r.FirstName, &r.LastName, &r.Email, &r.Phone, &typ, &r.Classes, &pref,
+		&r.EmailOptedOut, &r.SMSOptedOut, &r.CreatedAt, &r.UpdatedAt)
 	r.Type = Type(typ)
 	r.ContactPreference = ContactPreference(pref)
 	r.Classes = NormalizeClasses(r.Classes)

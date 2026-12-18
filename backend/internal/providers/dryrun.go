@@ -9,109 +9,95 @@ import (
 	"strings"
 )
 
-// DryRunIDPrefix starts the message ID of every message DRY_RUN held back.
+// DryRunIDPrefix starts every provider message ID made up under DRY_RUN.
 const DryRunIDPrefix = "dryrun-"
 
-// FakeSMSIDPrefix starts the IDs of the fake SMS gateway (sms.Fake), which
-// records messages without sending them.
-const FakeSMSIDPrefix = "fake-sms-"
-
-// SMSAPITestIDPrefix starts the IDs SMSAPI's test mode returns: the gateway
-// checks the message and bills nothing, and nobody gets a text.
-const SMSAPITestIDPrefix = "smsapi-test-"
-
-// simulatedIDPrefixes start the message ID of every message that never left
-// for a real person. Go (Simulated) and SQL (SimulatedSQL) read this one list.
-var simulatedIDPrefixes = []string{DryRunIDPrefix, FakeSMSIDPrefix, SMSAPITestIDPrefix}
-
-// Simulated reports whether a provider message ID belongs to a message that
-// never left the server: held back by DRY_RUN, taken by the fake SMS gateway
-// or by SMSAPI's test mode. The history marks such messages, so "sent" is not
-// mistaken for a message that reached someone, and the SMS cost statistics do
-// not bill them.
-func Simulated(providerMessageID string) bool {
-	for _, p := range simulatedIDPrefixes {
-		if strings.HasPrefix(providerMessageID, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// SimulatedSQL is Simulated as an SQL condition on the text expression
-// column; NULL (no message ID yet) counts as not simulated.
-func SimulatedSQL(column string) string {
-	parts := make([]string, len(simulatedIDPrefixes))
-	for i, p := range simulatedIDPrefixes {
-		parts[i] = column + " LIKE " + LikePrefixSQL(p)
-	}
-	return "coalesce(" + strings.Join(parts, " OR ") + ", false)"
-}
-
-// LikePrefixSQL is the SQL string literal of a LIKE pattern matching every
-// text that starts with prefix: the LIKE wildcards and the escape character
-// in prefix match only themselves, and a quote cannot end the literal.
-// Postgres escapes LIKE patterns with a backslash by default.
+// LikePrefixSQL quotes prefix as an SQL LIKE pattern matching strings that
+// start with it.
 func LikePrefixSQL(prefix string) string {
-	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`, `'`, `''`).Replace(prefix)
+	escaped := strings.NewReplacer(`\`, `\`, `%`, `\%`, `_`, `\_`, `'`, `''`).Replace(prefix)
 	return "'" + escaped + "%'"
 }
 
-// dryRunProvider wraps an existing Provider and intercepts Send calls,
-// preventing outbound network transmissions while returning a simulated success.
-type dryRunProvider struct {
-	inner  Provider
+func dryRunID(kind string) (string, error) {
+	var suffix [6]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", TransientError(fmt.Errorf("dry run message id: %w", err))
+	}
+	return DryRunIDPrefix + kind + "-" + hex.EncodeToString(suffix[:]), nil
+}
+
+// dryRunEmail suppresses every e-mail (CLAUDE.md rule 3).
+type dryRunEmail struct {
+	inner  EmailSender
 	logger *slog.Logger
 }
 
-// WrapDryRun returns a Provider that suppresses external delivery.
-// When Send is called, it validates basic recipient constraints, logs the suppression,
-// and returns a simulated ProviderMessageID without calling the underlying provider.
-func WrapDryRun(inner Provider, logger *slog.Logger) Provider {
+// WrapDryRunEmail returns a sender that never calls inner and reports every
+// message as simulated.
+func WrapDryRunEmail(inner EmailSender, logger *slog.Logger) EmailSender {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &dryRunProvider{
-		inner:  inner,
-		logger: logger,
-	}
+	return &dryRunEmail{inner: inner, logger: logger}
 }
 
-func (d *dryRunProvider) Send(ctx context.Context, msg Message) (Result, error) {
+func (d *dryRunEmail) Send(ctx context.Context, msg Message) (Result, error) {
 	if ctx.Err() != nil {
-		return Result{}, TransientError(
-			fmt.Errorf("send %s to recipient %s: %w", d.inner.Channel(), msg.RecipientID, ctx.Err()),
-		)
+		return Result{}, TransientError(fmt.Errorf("send email: %w", ctx.Err()))
 	}
-
 	if msg.To == "" || strings.ContainsAny(msg.To, "\r\n") {
-		return Result{}, PermanentError(
-			fmt.Errorf("send %s to recipient %s: %w", d.inner.Channel(), msg.RecipientID, ErrInvalidRecipient),
-		)
+		return Result{}, PermanentError(fmt.Errorf("send email to recipient %s: %w", msg.RecipientID, ErrInvalidRecipient))
 	}
-
-	// The random suffix keeps IDs unique across batches: delivery reports and
-	// retries match a delivery by its provider message ID alone.
-	var suffix [4]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return Result{}, TransientError(fmt.Errorf("send %s to recipient %s: message id: %w", d.inner.Channel(), msg.RecipientID, err))
+	id, err := dryRunID("email")
+	if err != nil {
+		return Result{}, err
 	}
-	id := fmt.Sprintf("%s%s-%s-%s", DryRunIDPrefix, d.inner.Channel(), msg.RecipientID, hex.EncodeToString(suffix[:]))
-
-	d.logger.Info("dry run: message suppressed",
-		"channel", d.inner.Channel(),
-		"recipient_id", msg.RecipientID,
-		"provider_message_id", id,
-	)
-
-	return Result{ProviderMessageID: id}, nil
+	d.logger.Info("dry run: e-mail suppressed", "delivery_id", msg.DeliveryID, "provider_message_id", id)
+	return Result{ProviderMessageID: id, Simulated: true}, nil
 }
 
-func (d *dryRunProvider) Channel() Channel {
-	return d.inner.Channel()
+func (d *dryRunEmail) Channel() Channel { return ChannelEmail }
+func (d *dryRunEmail) Name() string     { return d.inner.Name() }
+
+// Unwrap returns the wrapped sender.
+func (d *dryRunEmail) Unwrap() EmailSender { return d.inner }
+
+// dryRunSMS suppresses every SMS (CLAUDE.md rule 3).
+type dryRunSMS struct {
+	inner  SMSSender
+	logger *slog.Logger
+	parts  func(body string) int
 }
 
-// Unwrap returns the underlying Provider wrapped by dryRunProvider.
-func (d *dryRunProvider) Unwrap() Provider {
-	return d.inner
+// WrapDryRunSMS returns a sender that never calls inner; parts measures a body
+// so cost estimates stay right.
+func WrapDryRunSMS(inner SMSSender, parts func(body string) int, logger *slog.Logger) SMSSender {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &dryRunSMS{inner: inner, logger: logger, parts: parts}
 }
+
+func (d *dryRunSMS) SendSMS(ctx context.Context, b SMSBatch) (SMSResult, error) {
+	if ctx.Err() != nil {
+		return SMSResult{}, TransientError(fmt.Errorf("send sms: %w", ctx.Err()))
+	}
+	if len(b.To) == 0 {
+		return SMSResult{}, PermanentError(fmt.Errorf("send sms: %w", ErrInvalidRecipient))
+	}
+	id, err := dryRunID("sms")
+	if err != nil {
+		return SMSResult{}, err
+	}
+	d.logger.Info("dry run: sms suppressed", "provider_message_id", id, "numbers", len(b.To))
+	res := SMSResult{ProviderMessageID: id, Simulated: true}
+	if d.parts != nil {
+		res.Parts = d.parts(b.Body)
+	}
+	return res, nil
+}
+
+func (d *dryRunSMS) MaxBatch() int     { return d.inner.MaxBatch() }
+func (d *dryRunSMS) Name() string      { return d.inner.Name() }
+func (d *dryRunSMS) Unwrap() SMSSender { return d.inner }

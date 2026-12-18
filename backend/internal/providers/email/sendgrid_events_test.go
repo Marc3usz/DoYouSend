@@ -169,14 +169,14 @@ func TestParseSendGridEvents_AllEventTypes(t *testing.T) {
 			if r.Status != tc.wantStatus {
 				t.Errorf("Status = %q, want %q", r.Status, tc.wantStatus)
 			}
-			if tc.wantErrorSub != "" && !strings.Contains(r.ErrorMessage, tc.wantErrorSub) {
-				t.Errorf("ErrorMessage = %q, want it to contain %q", r.ErrorMessage, tc.wantErrorSub)
+			if tc.wantErrorSub != "" && !strings.Contains(r.Detail, tc.wantErrorSub) {
+				t.Errorf("Detail = %q, want it to contain %q", r.Detail, tc.wantErrorSub)
 			}
-			if tc.wantErrorSub == "" && r.ErrorMessage != "" {
-				t.Errorf("ErrorMessage = %q, want empty", r.ErrorMessage)
+			if tc.wantErrorSub == "" && r.Detail != "" {
+				t.Errorf("Detail = %q, want empty", r.Detail)
 			}
-			if !tc.wantTime.IsZero() && r.Timestamp != tc.wantTime {
-				t.Errorf("Timestamp = %v, want %v", r.Timestamp, tc.wantTime)
+			if !tc.wantTime.IsZero() && r.At != tc.wantTime {
+				t.Errorf("At = %v, want %v", r.At, tc.wantTime)
 			}
 		})
 	}
@@ -212,8 +212,8 @@ func TestParseSendGridEvents_MixedBatch(t *testing.T) {
 	if reports[1].ProviderMessageID != "msg-002" || reports[1].Status != providers.StatusFailed {
 		t.Errorf("report[1] = %+v, want msg-002 failed", reports[1])
 	}
-	if !strings.Contains(reports[1].ErrorMessage, "bounce: mailbox rejected") {
-		t.Errorf("report[1].ErrorMessage = %q, want 'bounce: mailbox rejected'", reports[1].ErrorMessage)
+	if !strings.Contains(reports[1].Detail, "bounce: mailbox rejected") {
+		t.Errorf("report[1].Detail = %q, want 'bounce: mailbox rejected'", reports[1].Detail)
 	}
 
 	// 3rd: deferred (sent)

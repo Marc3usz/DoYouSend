@@ -83,7 +83,16 @@ func (m *Mailpit) Send(ctx context.Context, msg providers.Message) (providers.Re
 		)
 	}
 
-	msgID := generateMessageID(m.cfg.Host)
+	if strings.ContainsAny(msg.MessageID+msg.InReplyTo+strings.Join(msg.References, ""), "\r\n") {
+		return providers.Result{}, providers.PermanentError(
+			fmt.Errorf("send email to recipient %s: threading header contains newline", msg.RecipientID),
+		)
+	}
+
+	msgID := msg.MessageID
+	if msgID == "" {
+		msgID = generateMessageID(m.cfg.Host)
+	}
 
 	// Short-circuit if DRY_RUN is active so no network transmission happens.
 	if m.cfg.DryRun {
@@ -91,7 +100,7 @@ func (m *Mailpit) Send(ctx context.Context, msg providers.Message) (providers.Re
 			"recipient_id", msg.RecipientID,
 			"provider_message_id", msgID,
 		)
-		return providers.Result{ProviderMessageID: msgID}, nil
+		return providers.Result{ProviderMessageID: msgID, Simulated: true}, nil
 	}
 
 	envelopeFrom, headerFrom := senderAddress(m.cfg.From)
@@ -104,7 +113,7 @@ func (m *Mailpit) Send(ctx context.Context, msg providers.Message) (providers.Re
 	if !msg.ReplyTo.IsZero() {
 		replyTo = (&netmail.Address{Name: msg.ReplyTo.Name, Address: msg.ReplyTo.Email}).String()
 	}
-	body := buildRFC822(headerFrom, replyTo, msg.To, msg.Subject, msg.Body, msgID)
+	body := buildRFC822(headerFrom, replyTo, msg.To, msg.Subject, msg.Body, msgID, msg.InReplyTo, msg.References)
 
 	addr := net.JoinHostPort(m.cfg.Host, m.cfg.Port)
 
@@ -171,7 +180,7 @@ func (m *Mailpit) Send(ctx context.Context, msg providers.Message) (providers.Re
 		if errors.As(err, &reply) {
 			return providers.Result{}, classifySMTPError(msg.RecipientID, err)
 		}
-		return providers.Result{}, fmt.Errorf("send email to recipient %s: no answer after the message was sent: %w", msg.RecipientID, err)
+		return providers.Result{}, providers.UncertainError(fmt.Errorf("send email to recipient %s: no answer after the message was sent: %w", msg.RecipientID, err))
 	}
 
 	_ = client.Quit()
@@ -203,8 +212,9 @@ func senderAddress(from string) (envelope, header string) {
 }
 
 // buildRFC822 constructs an RFC 822/5322 compliant message with Q-encoded subject
-// and a dedicated Message-ID header. An empty replyTo leaves out Reply-To.
-func buildRFC822(from, replyTo, to, subject, body, msgID string) string {
+// and a dedicated Message-ID header. An empty replyTo leaves out Reply-To;
+// inReplyTo and references thread a reply under the message it answers.
+func buildRFC822(from, replyTo, to, subject, body, msgID, inReplyTo string, references []string) string {
 	encodedSubject := mime.QEncoding.Encode("utf-8", subject)
 
 	var b strings.Builder
@@ -215,6 +225,12 @@ func buildRFC822(from, replyTo, to, subject, body, msgID string) string {
 	fmt.Fprintf(&b, "To: %s\r\n", to)
 	fmt.Fprintf(&b, "Subject: %s\r\n", encodedSubject)
 	fmt.Fprintf(&b, "Message-ID: %s\r\n", msgID)
+	if inReplyTo != "" {
+		fmt.Fprintf(&b, "In-Reply-To: %s\r\n", inReplyTo)
+	}
+	if len(references) > 0 {
+		fmt.Fprintf(&b, "References: %s\r\n", strings.Join(references, " "))
+	}
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().UTC().Format(time.RFC1123Z))
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")

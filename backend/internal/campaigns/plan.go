@@ -1,4 +1,4 @@
-package delivery
+package campaigns
 
 import (
 	"fmt"
@@ -20,24 +20,34 @@ type Delivery struct {
 	Parts             int
 	Attempts          int
 	ProviderMessageID string
-	// Error says why the delivery failed, as a short reason built by describe or by
-	// rendering; it never contains the address, the number or the body.
+	// Error says why the delivery failed (deliveries.error_detail): a short reason
+	// from providers.Classify or from planning; never the address, number or body.
 	Error string
+	// ErrorClass and ErrorCode drive retries (deliveries.error_class, error_code).
+	ErrorClass providers.ErrorClass
+	ErrorCode  string
+	// Simulated: the message reached nobody (DRY_RUN, fake gateway, test mode).
+	Simulated bool
 }
 
-// PlannedRecipient is one person of a batch (a batch_recipients row) with the body
-// rendered for them and one Delivery per usable channel.
+// PlannedRecipient is one person of a campaign (a messages row in their
+// conversation) with the body rendered for them and one Delivery per usable channel.
 type PlannedRecipient struct {
 	RecipientID string
 	// FirstName and LastName are for the history. PGStore reads the current ones.
 	FirstName, LastName string
 	// Body is sent byte for byte over every channel (CLAUDE.md rule 4).
 	Body string
-	// Partial is true when only one channel can be used (batch_recipients.is_partial).
+	// Partial is true when only one channel can be used (messages.is_partial).
 	Partial bool
 	// Unreachable is true when no channel can be used; Deliveries is then empty.
 	Unreachable bool
 	Deliveries  []Delivery
+	// Email and Phone are the contact at planning time (messages.email_snapshot,
+	// phone_snapshot); never shown in the history.
+	Email, Phone string
+	// ConversationID is filled once the campaign is stored.
+	ConversationID string
 }
 
 // Plan is a batch ready to dispatch: everything to send, nothing sent yet.
@@ -101,8 +111,9 @@ func preferredTargets(r groups.Resolved, fallback []providers.Channel) []provide
 }
 
 func planRecipient(body string, r groups.Resolved, targets []providers.Channel) PlannedRecipient {
-	hasEmail := slices.Contains(targets, providers.ChannelEmail) && r.CanReach(groups.ChannelEmail)
-	hasPhone := slices.Contains(targets, providers.ChannelSMS) && r.CanReach(groups.ChannelSMS)
+	// A channel the person opted out of counts as unusable (an SMS "STOP").
+	hasEmail := slices.Contains(targets, providers.ChannelEmail) && r.CanReach(groups.ChannelEmail) && !r.Recipient.EmailOptedOut
+	hasPhone := slices.Contains(targets, providers.ChannelSMS) && r.CanReach(groups.ChannelSMS) && !r.Recipient.SMSOptedOut
 
 	usableCount := 0
 	if hasEmail {
@@ -121,6 +132,8 @@ func planRecipient(body string, r groups.Resolved, targets []providers.Channel) 
 		LastName:    r.Recipient.LastName,
 		Partial:     isPartial,
 		Unreachable: isUnreachable,
+		Email:       r.Recipient.Email,
+		Phone:       r.Recipient.Phone,
 	}
 
 	rendered, renderErr := messaging.Render(body, messaging.RecipientFields(r.Recipient.FirstName, r.Recipient.LastName))
@@ -135,7 +148,7 @@ func planRecipient(body string, r groups.Resolved, targets []providers.Channel) 
 		if (c == providers.ChannelEmail && !hasEmail) || (c == providers.ChannelSMS && !hasPhone) {
 			continue
 		}
-		d := Delivery{Channel: c, Status: StatusPending, Parts: 1}
+		d := Delivery{Channel: c, Status: StatusQueued, Parts: 1}
 		switch c {
 		case providers.ChannelEmail:
 			d.To = r.Recipient.Email
@@ -146,6 +159,7 @@ func planRecipient(body string, r groups.Resolved, targets []providers.Channel) 
 		if renderErr != nil {
 			d.Status = StatusFailed
 			d.Error = fmt.Sprintf("%s: %v", reasonRender, renderErr)
+			d.ErrorClass, d.ErrorCode = providers.ClassPermanent, codeRender
 		}
 		pr.Deliveries = append(pr.Deliveries, d)
 	}
@@ -174,9 +188,10 @@ func (p *Plan) limitSMSParts(maxParts int) {
 	for i := range p.Recipients {
 		for j := range p.Recipients[i].Deliveries {
 			d := &p.Recipients[i].Deliveries[j]
-			if d.Channel == providers.ChannelSMS && d.Status == StatusPending && d.Parts > maxParts {
+			if d.Channel == providers.ChannelSMS && d.Status == StatusQueued && d.Parts > maxParts {
 				d.Status = StatusFailed
 				d.Error = fmt.Sprintf("%s: %d parts, at most %d allowed", reasonTooLong, d.Parts, maxParts)
+				d.ErrorClass, d.ErrorCode = providers.ClassPermanent, codeTooLong
 			}
 		}
 	}
@@ -194,9 +209,9 @@ func (p Plan) Status() BatchStatus {
 		}
 		for _, d := range r.Deliveries {
 			switch d.Status {
-			case StatusPending, StatusSending:
+			case StatusQueued, StatusSending:
 				return BatchRunning
-			case StatusFailed:
+			case StatusFailed, StatusUnknown:
 				status = BatchDoneWithErrors
 			}
 		}
@@ -204,62 +219,12 @@ func (p Plan) Status() BatchStatus {
 	return status
 }
 
-// clone returns a deep copy, so dispatching never changes the caller's plan.
-func (p Plan) clone() Plan {
-	out := Plan{Subject: p.Subject, From: p.From, ReplyTo: p.ReplyTo, Recipients: make([]PlannedRecipient, len(p.Recipients))}
-	for i, r := range p.Recipients {
-		r.Deliveries = append([]Delivery(nil), r.Deliveries...)
-		out.Recipients[i] = r
-	}
-	return out
-}
-
-// RetryPlan returns a copy of p where the failed deliveries a retry may send again
-// (see RetryClassOf) are back in StatusPending, ready to be dispatched. Uncertain
-// ones, whose message the gateway may already have, are included only with
-// includeUncertain. Sent and delivered deliveries are never touched, so a retry
-// sends nobody a message twice and costs nothing twice (CLAUDE.md rule 5).
-// Attempts and the last error stay, so the history shows what happened; the error
-// is cleared once the delivery succeeds. It returns the new plan and how many
-// deliveries were reset.
-func (p Plan) RetryPlan(includeUncertain bool) (Plan, int) {
-	out := p.clone()
-	retried := 0
-	for i := range out.Recipients {
-		for j := range out.Recipients[i].Deliveries {
-			d := &out.Recipients[i].Deliveries[j]
-			if d.Status == StatusFailed && retries(d.Error, includeUncertain) {
-				// The old message ID goes: a late report about the previous try
-				// must not overwrite the new one.
-				d.Status, d.ProviderMessageID = StatusPending, ""
-				retried++
-			}
-		}
-	}
-	return out, retried
-}
-
-// retries reports whether a retry sends a failed delivery with this reason again.
-func retries(reason string, includeUncertain bool) bool {
-	switch RetryClassOf(reason) {
-	case RetrySafe:
-		return true
-	case RetryUncertain:
-		return includeUncertain
-	default:
-		return false
-	}
-}
-
-// RetryCounts returns how many failed deliveries a plain retry sends again, and how
+// RetryCounts returns how many deliveries a plain retry sends again, and how
 // many more it sends when asked to include the uncertain ones.
 func (p Plan) RetryCounts() (retryable, uncertain int) {
 	for _, r := range p.Recipients {
 		for _, d := range r.Deliveries {
-			if d.Status != StatusFailed {
-				continue
-			}
-			switch RetryClassOf(d.Error) {
+			switch RetryClassOf(d) {
 			case RetrySafe:
 				retryable++
 			case RetryUncertain:

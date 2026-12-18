@@ -1,4 +1,4 @@
-package delivery
+package campaigns
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -38,8 +37,6 @@ var (
 	// ErrIdempotencyConflict means the idempotency key was already used for a
 	// different message or selection.
 	ErrIdempotencyConflict = errors.New("idempotency key reused with a different request")
-	// ErrShuttingDown means the server is stopping and takes no new batches.
-	ErrShuttingDown = errors.New("server is shutting down")
 )
 
 // SelectionChangedError lists what disappeared since the sender made the selection.
@@ -68,15 +65,14 @@ type GroupLookup interface {
 	Get(ctx context.Context, id string) (groups.Group, error)
 }
 
-// PlanDispatcher sends a plan. *Dispatcher satisfies it.
-type PlanDispatcher interface {
-	Dispatch(ctx context.Context, plan Plan) (Plan, error)
-}
+// Notifier wakes the outbox after a campaign or a retry was queued.
+type Notifier interface{ Kick() }
 
-// ObservablePlanDispatcher sends a plan while notifying an observer of delivery progress.
-// *Dispatcher satisfies it.
-type ObservablePlanDispatcher interface {
-	DispatchWithObserver(ctx context.Context, plan Plan, obs Observer) (Plan, error)
+// PolicyResolver returns the reply policy for a new campaign of userID sent
+// from the given e-mail sender (zero when the campaign has no e-mail). main
+// combines the user's, the sender address's and the global settings.
+type PolicyResolver interface {
+	ReplyPolicy(ctx context.Context, userID string, sender EmailSender) (ReplyPolicy, error)
 }
 
 // Draft is the message the sender confirms in the composer.
@@ -97,11 +93,18 @@ type Draft struct {
 	// SenderID picks the e-mail sender among the options of the signed-in user
 	// (ADR-0021); empty means their default option.
 	SenderID string
+	// AllowReplies and ReplyRouting override the resolved reply policy for this
+	// campaign; nil and "" keep it.
+	AllowReplies *bool
+	ReplyRouting ReplyRouting
 }
 
-// EmailSender is the e-mail From and Reply-To of a batch.
+// EmailSender is the e-mail From and Reply-To of a campaign.
 type EmailSender struct {
 	From, ReplyTo providers.Address
+	// Kind is shared, own or delegated; AddressID the delegated mailbox.
+	Kind      string
+	AddressID string
 }
 
 // SenderResolver turns the sender a user picked into the address the batch is
@@ -125,125 +128,62 @@ type BatchAuditor interface {
 	BatchRetried(ctx context.Context, b Batch)
 }
 
-// Service turns a confirmed draft into a sent, recorded batch.
+// Service turns a confirmed draft into a queued campaign.
 type Service struct {
 	resolver          Resolver
 	groups            GroupLookup
-	dispatcher        PlanDispatcher
 	store             Store
+	notify            Notifier
+	policy            PolicyResolver
 	pricePerPartMilli atomic.Int64 // changed from the settings panel (ADR-0018)
 	smsMaxParts       atomic.Int64 // 0: no limit
 	logger            *slog.Logger
 	auditor           BatchAuditor
 	senders           SenderResolver
-	// running tracks Start calls and the dispatches they leave in the background, for
-	// Wait. closing, guarded by mu, stops new ones once Wait has begun.
-	mu      sync.Mutex
-	closing bool
-	running sync.WaitGroup
-	// dispatching counts dispatches in progress in this process (ADR-0018: the
-	// settings panel refuses to switch to real sending while it is above zero).
-	dispatching atomic.Int64
 }
 
-// NewService returns a Service pricing every SMS part at pricePerPartMilli thousandths
-// of a złoty.
-func NewService(resolver Resolver, lookup GroupLookup, dispatcher PlanDispatcher, store Store,
-	pricePerPartMilli int64, logger *slog.Logger,
-) *Service {
-	if logger == nil {
-		logger = slog.Default()
+// Options are the optional collaborators of a Service.
+type Options struct {
+	Auditor BatchAuditor
+	Senders SenderResolver
+	Policy  PolicyResolver
+	Notify  Notifier
+	Logger  *slog.Logger
+}
+
+// NewService returns a Service pricing every SMS part at pricePerPartMilli
+// thousandths of a złoty.
+func NewService(resolver Resolver, lookup GroupLookup, store Store, pricePerPartMilli int64, o Options) *Service {
+	if o.Logger == nil {
+		o.Logger = slog.Default()
 	}
 	s := &Service{
-		resolver: resolver, groups: lookup, dispatcher: dispatcher, store: store, logger: logger,
+		resolver: resolver, groups: lookup, store: store, logger: o.Logger,
+		auditor: o.Auditor, senders: o.Senders, policy: o.Policy, notify: o.Notify,
 	}
 	s.pricePerPartMilli.Store(pricePerPartMilli)
 	return s
 }
 
-// SetSMSPrice changes the price of one SMS part for batches recorded from now
-// on; recorded batches keep the cost they were saved with.
+// SetSMSPrice changes the price of one SMS part for campaigns recorded from now on.
 func (s *Service) SetSMSPrice(pricePerPartMilli int64) { s.pricePerPartMilli.Store(pricePerPartMilli) }
 
-// SetSMSMaxParts sets the operator's limit of parts per SMS for new batches
-// (0: none); a longer SMS fails at planning instead of at the gateway.
+// SetSMSMaxParts sets the limit of parts per SMS for new campaigns (0: none); a
+// longer SMS fails at planning instead of at the gateway.
 func (s *Service) SetSMSMaxParts(n int) { s.smsMaxParts.Store(int64(n)) }
 
-// SetAuditor makes every newly recorded batch reach a. A repeated idempotency key
-// records nothing: the confirmation was logged the first time.
-func (s *Service) SetAuditor(a BatchAuditor) {
-	s.auditor = a
-}
-
-// SetSenderResolver makes every new batch go out from the sender its author picked
-// (ADR-0021). Without one, batches use the provider's configured sender.
-func (s *Service) SetSenderResolver(r SenderResolver) {
-	s.senders = r
-}
-
-// Send checks the draft, resolves its recipients, records the batch and dispatches it.
-// Before anything is recorded it refuses a draft that would fail as a whole: no
-// subject, an empty body, an unknown placeholder, a selection that changed, or nobody
-// to send to. After that, problems are per recipient and end up in the batch.
-//
-// Once recorded, the batch is sent to the end even if ctx is cancelled (the sender
-// closing the tab must not leave half the school unmessaged, CLAUDE.md rule 5);
-// ctx still carries its values. The returned batch holds the outcome. An error together
-// with a batch that has an ID means the batch was recorded but its outcome was not saved.
-// A repeated idempotency key returns the batch recorded the first time and sends nothing.
-func (s *Service) Send(ctx context.Context, d Draft) (Batch, error) {
-	batch, replayed, err := s.record(ctx, d)
-	if err != nil || replayed {
-		return batch, err
-	}
-	return s.dispatch(context.WithoutCancel(ctx), batch)
-}
-
-// Start does what Send does but returns as soon as the batch is recorded, with its
-// deliveries still pending; the dispatch goes on in the background (POST /batches
-// answers 202). replayed reports a repeated idempotency key: the batch is the one
-// recorded the first time and nothing is sent again. Wait blocks until every
-// background dispatch has finished.
+// Start checks the draft, resolves its recipients and records the campaign with
+// its deliveries queued; the outbox sends them (POST /batches answers 202).
+// It refuses a draft that would fail as a whole: no subject, an empty body, an
+// unknown placeholder, a selection that changed, or nobody to send to. After
+// that, problems are per recipient and end up in the history. replayed reports
+// a repeated idempotency key: the campaign is the one recorded the first time.
 func (s *Service) Start(ctx context.Context, d Draft) (Batch, bool, error) {
-	if !s.enter() {
-		return Batch{}, false, fmt.Errorf("send batch: %w", ErrShuttingDown)
+	b, replayed, err := s.record(ctx, d)
+	if err == nil && !replayed && s.notify != nil {
+		s.notify.Kick()
 	}
-	batch, replayed, err := s.record(ctx, d)
-	if err != nil || replayed {
-		s.running.Done()
-		return batch, replayed, err
-	}
-	go func(b Batch) {
-		defer s.running.Done()
-		if _, err := s.dispatch(context.WithoutCancel(ctx), b); err != nil {
-			s.logger.Error("batch dispatch", "batch_id", b.ID, "err", err)
-		}
-	}(batch)
-	return batch, false, nil
-}
-
-// Dispatching reports how many batches this process is sending right now, first
-// sends and retries alike. A batch left running by a crashed process is not counted.
-func (s *Service) Dispatching() int { return int(s.dispatching.Load()) }
-
-// enter registers a Start call, unless Wait has begun.
-func (s *Service) enter() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closing {
-		return false
-	}
-	s.running.Add(1)
-	return true
-}
-
-// Wait refuses new Start calls and blocks until every batch already started has been
-// dispatched and saved.
-func (s *Service) Wait() {
-	s.mu.Lock()
-	s.closing = true
-	s.mu.Unlock()
-	s.running.Wait()
+	return b, replayed, err
 }
 
 // record checks the draft and saves the batch, or finds the one recorded under the
@@ -296,6 +236,18 @@ func (s *Service) record(ctx context.Context, d Draft) (Batch, bool, error) {
 		}
 	}
 	plan.From, plan.ReplyTo = sender.From, sender.ReplyTo
+	policy := ReplyPolicy{Routing: RouteMailboxOnly, Notify: NotifyNone}
+	if s.policy != nil {
+		if policy, err = s.policy.ReplyPolicy(ctx, d.CreatedBy, sender); err != nil {
+			return Batch{}, false, fmt.Errorf("send batch: reply policy: %w", err)
+		}
+	}
+	if d.AllowReplies != nil {
+		policy.AllowReplies = *d.AllowReplies
+	}
+	if d.ReplyRouting.Valid() {
+		policy.Routing = d.ReplyRouting
+	}
 	plan.limitSMSParts(int(s.smsMaxParts.Load()))
 	parts := plan.smsParts()
 	batch, err := s.store.CreateBatch(ctx, Batch{
@@ -313,6 +265,8 @@ func (s *Service) record(ctx context.Context, d Draft) (Batch, bool, error) {
 		RespectPreferences:   d.RespectPreferences,
 		SMSParts:             parts,
 		CostMilli:            int64(parts) * s.pricePerPartMilli.Load(),
+		SenderKind:           senderKind(sender),
+		Policy:               policy,
 		Plan:                 plan,
 	})
 	if errors.Is(err, ErrDuplicateKey) {
@@ -364,6 +318,12 @@ func requestHash(d Draft) (string, error) {
 	if d.RespectPreferences {
 		fields = append(fields, "respect-preferences")
 	}
+	if d.AllowReplies != nil {
+		fields = append(fields, fmt.Sprintf("allow-replies=%t", *d.AllowReplies))
+	}
+	if d.ReplyRouting != "" {
+		fields = append(fields, "routing="+string(d.ReplyRouting))
+	}
 	data, err := json.Marshal(fields)
 	if err != nil {
 		return "", fmt.Errorf("hash request: %w", err)
@@ -372,108 +332,46 @@ func requestHash(d Draft) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// dispatch sends a recorded batch and saves the outcome. ctx must not be cancelled
-// by the caller going away.
-func (s *Service) dispatch(ctx context.Context, batch Batch) (Batch, error) {
-	s.dispatching.Add(1)
-	defer s.dispatching.Add(-1)
-	// Each delivery is saved as soon as it is sent (ADR-0011): a delivery report that
-	// arrives mid-batch finds its provider_message_id, and a restart keeps the progress.
-	obs := ObserverFunc(func(obsCtx context.Context, recipientID string, del Delivery) error {
-		return s.store.SaveDelivery(context.WithoutCancel(obsCtx), batch.ID, recipientID, del)
-	})
-	var (
-		sent        Plan
-		dispatchErr error
-	)
-	if observable, ok := s.dispatcher.(ObservablePlanDispatcher); ok {
-		sent, dispatchErr = observable.DispatchWithObserver(ctx, batch.Plan, obs)
-	} else {
-		sent, dispatchErr = s.dispatcher.Dispatch(ctx, batch.Plan)
-	}
-	batch.Plan = sent
-	batch.Status = sent.Status()
-	batch.Counts = sent.Counts()
-
-	saveCtx, cancel := context.WithTimeout(ctx, saveTimeout)
-	defer cancel()
-	if err := s.store.SaveOutcome(saveCtx, batch.ID, sent); err != nil {
-		s.logger.Error("batch outcome not saved", "batch_id", batch.ID, "err", err)
-		return batch, fmt.Errorf("send batch %s: save outcome: %w", batch.ID, errors.Join(err, dispatchErr))
-	}
-	if dispatchErr != nil {
-		return batch, fmt.Errorf("send batch %s: %w", batch.ID, dispatchErr)
-	}
-	s.logger.Info("batch sent", "batch_id", batch.ID, "status", batch.Status,
-		"recipients", len(sent.Recipients))
-	return batch, nil
-}
-
-// RetryBatch sends the failed deliveries of batchID again (Plan.RetryPlan). Sent and
-// delivered deliveries are never sent again, so nobody gets a duplicate and nothing is
-// paid twice (CLAUDE.md rule 5); uncertain ones only with includeUncertain. It fails
-// while the batch is running or when there is nothing to send again.
-func (s *Service) RetryBatch(ctx context.Context, batchID string, includeUncertain bool) (Batch, error) {
-	if err := s.checkRetrySender(ctx, batchID, includeUncertain); err != nil {
-		return Batch{}, fmt.Errorf("retry batch: %w", err)
-	}
-	batch, err := s.store.ResetFailedDeliveries(ctx, batchID, includeUncertain)
-	if err != nil {
-		return Batch{}, fmt.Errorf("retry batch: %w", err)
-	}
-	if s.auditor != nil {
-		s.auditor.BatchRetried(ctx, batch)
-	}
-	return s.dispatch(context.WithoutCancel(ctx), batch)
-}
-
-// StartRetry does what RetryBatch does but returns as soon as the deliveries are reset
-// (POST /batches/{id}/retry answers 202); the dispatch goes on in the background.
+// StartRetry queues the deliveries of a campaign that a retry sends again (see
+// RetryClassOf): sent and delivered ones never, so nobody gets a duplicate and
+// nothing is paid twice (CLAUDE.md rule 5); uncertain ones only with
+// includeUncertain. It fails while the campaign is running or when there is
+// nothing to send again.
 func (s *Service) StartRetry(ctx context.Context, batchID string, includeUncertain bool) (Batch, error) {
 	if err := s.checkRetrySender(ctx, batchID, includeUncertain); err != nil {
 		return Batch{}, fmt.Errorf("retry batch: %w", err)
 	}
-	if !s.enter() {
-		return Batch{}, fmt.Errorf("retry batch: %w", ErrShuttingDown)
-	}
-	batch, err := s.store.ResetFailedDeliveries(ctx, batchID, includeUncertain)
+	b, err := s.store.RequeueFailed(ctx, batchID, includeUncertain)
 	if err != nil {
-		s.running.Done()
 		return Batch{}, fmt.Errorf("retry batch: %w", err)
 	}
-	if fresh, err := s.store.Batch(ctx, batchID); err == nil {
-		batch = fresh
-	}
 	if s.auditor != nil {
-		s.auditor.BatchRetried(ctx, batch)
+		s.auditor.BatchRetried(ctx, b)
 	}
-	go func(b Batch) {
-		defer s.running.Done()
-		if _, err := s.dispatch(context.WithoutCancel(ctx), b); err != nil {
-			s.logger.Error("batch retry dispatch", "batch_id", b.ID, "err", err)
-		}
-	}(batch)
-	return batch, nil
+	if s.notify != nil {
+		s.notify.Kick()
+	}
+	return b, nil
 }
 
 // checkRetrySender refuses a retry that would send e-mail from an address the
-// batch author may no longer use (ADR-0021). Batches without a recorded sender
-// and retries that send no e-mail pass.
+// author may no longer use (ADR-0021).
 func (s *Service) checkRetrySender(ctx context.Context, batchID string, includeUncertain bool) error {
-	if s.senders == nil {
-		return nil
-	}
 	b, err := s.store.Batch(ctx, batchID)
 	if err != nil {
 		return err
 	}
-	if b.Plan.From.IsZero() {
+	if b.Status == BatchRunning {
+		return ErrBatchRunning
+	}
+	if s.senders == nil || b.Plan.From.IsZero() {
 		return nil
 	}
 	sendsEmail := false
 	for _, r := range b.Plan.Recipients {
 		for _, d := range r.Deliveries {
-			if d.Channel == providers.ChannelEmail && d.Status == StatusFailed && retries(d.Error, includeUncertain) {
+			c := RetryClassOf(d)
+			if d.Channel == providers.ChannelEmail && (c == RetrySafe || (c == RetryUncertain && includeUncertain)) {
 				sendsEmail = true
 			}
 		}
@@ -482,43 +380,6 @@ func (s *Service) checkRetrySender(ctx context.Context, batchID string, includeU
 		return nil
 	}
 	return s.senders.CheckSender(ctx, b.CreatedBy, b.Plan.From)
-}
-
-// Recover finishes the batches a stopped process left running. It must run once at
-// startup, before this process starts sending anything, and assumes a single API
-// instance. Deliveries cut off mid-send become failed with an uncertain reason (the
-// gateway may have them, so they are not sent again without a person deciding);
-// deliveries never tried are sent now, in the background. It returns how many
-// batches it resumed.
-func (s *Service) Recover(ctx context.Context) (int, error) {
-	ids, err := s.store.RunningBatchIDs(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("recover batches: %w", err)
-	}
-	resumed := 0
-	for _, id := range ids {
-		if err := s.store.InterruptSending(ctx, id); err != nil {
-			return resumed, fmt.Errorf("recover batch %s: %w", id, err)
-		}
-		batch, err := s.store.Batch(ctx, id)
-		if err != nil {
-			return resumed, fmt.Errorf("recover batch %s: %w", id, err)
-		}
-		if !s.enter() {
-			return resumed, fmt.Errorf("recover batch %s: %w", id, ErrShuttingDown)
-		}
-		resumed++
-		s.logger.Warn("resuming a batch left running by a stopped process", "batch_id", id)
-		go func(b Batch) {
-			defer s.running.Done()
-			// dispatch sends only pending deliveries and then saves the batch status,
-			// which also finishes a batch that has nothing left to send.
-			if _, err := s.dispatch(context.WithoutCancel(ctx), b); err != nil {
-				s.logger.Error("recovered batch dispatch", "batch_id", b.ID, "err", err)
-			}
-		}(batch)
-	}
-	return resumed, nil
 }
 
 // normalizeChannels returns the channels in a fixed order (e-mail, SMS) without
@@ -567,4 +428,14 @@ func (s *Service) groupRefs(ctx context.Context, ids []string) ([]GroupRef, erro
 		refs = append(refs, GroupRef{ID: id, Name: g.Name})
 	}
 	return refs, nil
+}
+
+// senderKind names how the e-mail sender was chosen (campaigns.sender_kind).
+func senderKind(e EmailSender) string {
+	switch e.Kind {
+	case "own", "delegated":
+		return e.Kind
+	default:
+		return "shared"
+	}
 }

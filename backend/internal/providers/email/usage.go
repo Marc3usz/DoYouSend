@@ -39,7 +39,7 @@ type UsageStore interface {
 	GetUsage(ctx context.Context, filter UsageFilter) (UsageStats, error)
 }
 
-// PGUsageStore aggregates email usage metrics directly from the deliveries and message_batches tables in PostgreSQL.
+// PGUsageStore aggregates email usage metrics directly from the deliveries, messages and campaigns tables in PostgreSQL.
 type PGUsageStore struct {
 	pool *pgxpool.Pool
 }
@@ -49,7 +49,7 @@ func NewPGUsageStore(pool *pgxpool.Pool) *PGUsageStore {
 	return &PGUsageStore{pool: pool}
 }
 
-// GetUsage executes an aggregation query joining deliveries, batch_recipients and message_batches.
+// GetUsage executes an aggregation query joining deliveries, messages and campaigns.
 func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (UsageStats, error) {
 	if s == nil || s.pool == nil {
 		return UsageStats{}, errors.New("database pool is not configured")
@@ -60,11 +60,11 @@ func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (UsageS
 			COUNT(*)::int AS total_messages,
 			COUNT(*) FILTER (WHERE d.status = 'delivered')::int AS delivered_messages,
 			COUNT(*) FILTER (WHERE d.status = 'sent')::int AS sent_messages,
-			COUNT(*) FILTER (WHERE d.status = 'failed')::int AS failed_messages,
-			COUNT(*) FILTER (WHERE d.status IN ('pending', 'sending'))::int AS in_flight_messages
+			COUNT(*) FILTER (WHERE d.status IN ('failed', 'unknown'))::int AS failed_messages,
+			COUNT(*) FILTER (WHERE d.status IN ('queued', 'sending'))::int AS in_flight_messages
 		FROM deliveries d
-		JOIN batch_recipients br ON br.id = d.batch_recipient_id
-		JOIN message_batches mb ON mb.id = br.batch_id
+		JOIN messages m ON m.id = d.message_id
+		LEFT JOIN campaigns mb ON mb.id = m.campaign_id
 	`
 
 	conditions := []string{"d.channel = 'email'"}
@@ -72,13 +72,13 @@ func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (UsageS
 	argIdx := 1
 
 	if filter.BatchID != nil && strings.TrimSpace(*filter.BatchID) != "" {
-		conditions = append(conditions, fmt.Sprintf("br.batch_id = $%d", argIdx))
+		conditions = append(conditions, fmt.Sprintf("m.campaign_id = $%d", argIdx))
 		args = append(args, strings.TrimSpace(*filter.BatchID))
 		argIdx++
 	}
 
 	if filter.From != nil {
-		conditions = append(conditions, fmt.Sprintf("COALESCE(mb.confirmed_at, mb.created_at) >= $%d", argIdx))
+		conditions = append(conditions, fmt.Sprintf("COALESCE(mb.created_at, d.queued_at) >= $%d", argIdx))
 		args = append(args, *filter.From)
 		argIdx++
 	}
@@ -88,7 +88,7 @@ func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (UsageS
 		if filter.ToExclusive {
 			op = "<"
 		}
-		conditions = append(conditions, fmt.Sprintf("COALESCE(mb.confirmed_at, mb.created_at) %s $%d", op, argIdx))
+		conditions = append(conditions, fmt.Sprintf("COALESCE(mb.created_at, d.queued_at) %s $%d", op, argIdx))
 		args = append(args, *filter.To)
 	}
 

@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
 )
 
 // UsageFilter specifies optional criteria for aggregating SMS usage.
@@ -25,6 +23,10 @@ type UsageFilter struct {
 
 	// ToExclusive specifies whether the To bound is strictly exclusive (< To).
 	ToExclusive bool
+
+	// ReplyPriceMilli prices the parts of SMS sent outside a campaign (replies
+	// from the inbox), which have no recorded price of their own.
+	ReplyPriceMilli int64
 }
 
 // RawUsageCounts holds aggregate message and part numbers from storage.
@@ -113,7 +115,7 @@ type UsageStore interface {
 	GetUsage(ctx context.Context, filter UsageFilter) (RawUsageCounts, error)
 }
 
-// PGUsageStore aggregates SMS usage metrics directly from the deliveries and message_batches tables in PostgreSQL.
+// PGUsageStore aggregates SMS usage metrics directly from the deliveries, messages and campaigns tables in PostgreSQL.
 type PGUsageStore struct {
 	pool *pgxpool.Pool
 }
@@ -123,7 +125,7 @@ func NewPGUsageStore(pool *pgxpool.Pool) *PGUsageStore {
 	return &PGUsageStore{pool: pool}
 }
 
-// GetUsage executes an aggregation query joining deliveries, batch_recipients and message_batches.
+// GetUsage executes an aggregation query joining deliveries, messages and campaigns.
 func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (RawUsageCounts, error) {
 	if s == nil || s.pool == nil {
 		return RawUsageCounts{}, errors.New("database pool is not configured")
@@ -141,10 +143,10 @@ func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (RawUsa
 			COALESCE(SUM(d.parts) FILTER (WHERE d.status = 'delivered'), 0)::int AS delivered_parts,
 			COUNT(*) FILTER (WHERE d.status = 'sent')::int AS sent_messages,
 			COALESCE(SUM(d.parts) FILTER (WHERE d.status = 'sent'), 0)::int AS sent_parts,
-			COUNT(*) FILTER (WHERE d.status = 'failed')::int AS failed_messages,
-			COALESCE(SUM(d.parts) FILTER (WHERE d.status = 'failed'), 0)::int AS failed_parts,
-			COUNT(*) FILTER (WHERE d.status IN ('pending', 'sending'))::int AS in_flight_messages,
-			COALESCE(SUM(d.parts) FILTER (WHERE d.status IN ('pending', 'sending')), 0)::int AS in_flight_parts,
+			COUNT(*) FILTER (WHERE d.status IN ('failed', 'unknown'))::int AS failed_messages,
+			COALESCE(SUM(d.parts) FILTER (WHERE d.status IN ('failed', 'unknown')), 0)::int AS failed_parts,
+			COUNT(*) FILTER (WHERE d.status IN ('queued', 'sending'))::int AS in_flight_messages,
+			COALESCE(SUM(d.parts) FILTER (WHERE d.status IN ('queued', 'sending')), 0)::int AS in_flight_parts,
 			COUNT(*) FILTER (WHERE u.simulated)::int AS simulated_messages,
 			COALESCE(SUM(d.parts) FILTER (WHERE u.simulated), 0)::int AS simulated_parts,
 			round(COALESCE(SUM(d.parts * u.price), 0))::bigint AS planned_cost,
@@ -152,12 +154,13 @@ func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (RawUsa
 				+ COALESCE(SUM(d.billed_parts_before_retry * u.price), 0))::bigint AS billed_cost,
 			round(COALESCE(SUM(d.parts * u.price) FILTER (WHERE d.status = 'delivered' AND NOT u.simulated), 0))::bigint AS delivered_cost
 		FROM deliveries d
-		JOIN batch_recipients br ON br.id = d.batch_recipient_id
-		JOIN message_batches mb ON mb.id = br.batch_id
+		JOIN messages m ON m.id = d.message_id
+		LEFT JOIN campaigns mb ON mb.id = m.campaign_id
 		CROSS JOIN LATERAL (
 			SELECT
-				CASE WHEN mb.sms_part_count > 0 THEN mb.estimated_cost * 1000 / mb.sms_part_count ELSE 0 END AS price,
-				` + providers.SimulatedSQL("d.provider_message_id") + ` AS simulated
+				CASE WHEN mb.sms_part_count > 0 THEN mb.estimated_cost * 1000 / mb.sms_part_count
+				     WHEN mb.id IS NULL THEN $1::numeric ELSE 0 END AS price,
+				d.simulated AS simulated
 		) p
 		CROSS JOIN LATERAL (
 			SELECT p.price, p.simulated,
@@ -167,17 +170,18 @@ func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (RawUsa
 	`
 
 	conditions := []string{"d.channel = 'sms'"}
-	var args []any
-	argIdx := 1
+	// Replies are not part of a campaign: their parts cost the current price.
+	args := []any{filter.ReplyPriceMilli}
+	argIdx := 2
 
 	if filter.BatchID != nil && strings.TrimSpace(*filter.BatchID) != "" {
-		conditions = append(conditions, fmt.Sprintf("br.batch_id = $%d", argIdx))
+		conditions = append(conditions, fmt.Sprintf("m.campaign_id = $%d", argIdx))
 		args = append(args, strings.TrimSpace(*filter.BatchID))
 		argIdx++
 	}
 
 	if filter.From != nil {
-		conditions = append(conditions, fmt.Sprintf("COALESCE(mb.confirmed_at, mb.created_at) >= $%d", argIdx))
+		conditions = append(conditions, fmt.Sprintf("COALESCE(mb.created_at, d.queued_at) >= $%d", argIdx))
 		args = append(args, *filter.From)
 		argIdx++
 	}
@@ -187,7 +191,7 @@ func (s *PGUsageStore) GetUsage(ctx context.Context, filter UsageFilter) (RawUsa
 		if filter.ToExclusive {
 			op = "<"
 		}
-		conditions = append(conditions, fmt.Sprintf("COALESCE(mb.confirmed_at, mb.created_at) %s $%d", op, argIdx))
+		conditions = append(conditions, fmt.Sprintf("COALESCE(mb.created_at, d.queued_at) %s $%d", op, argIdx))
 		args = append(args, *filter.To)
 	}
 

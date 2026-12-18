@@ -73,6 +73,20 @@ type Message struct {
 	// ReplyTo, when its Email is set, is where replies to the e-mail go.
 	// SMS providers ignore it.
 	ReplyTo Address
+
+	// DeliveryID is the outbox row this message belongs to. E-mail providers
+	// pass it on (SendGrid custom_args) so status events match without a
+	// provider message ID.
+	DeliveryID string
+
+	// MessageID is the RFC 5322 Message-ID the e-mail goes out with, angle
+	// brackets included. Replies quote it in In-Reply-To, which ties them to
+	// the conversation even when the Reply-To token is lost.
+	MessageID string
+
+	// InReplyTo and References thread a reply under the message it answers.
+	InReplyTo  string
+	References []string
 }
 
 // Address is an e-mail sender: the address and the name shown next to it.
@@ -89,9 +103,13 @@ type Result struct {
 	// ProviderMessageID is the external identifier assigned by the provider.
 	// Stored in deliveries.provider_message_id for status tracking.
 	ProviderMessageID string
+	// Simulated is true when the message reached nobody: DRY_RUN, the fake
+	// gateway or a provider test mode (deliveries.simulated).
+	Simulated bool
 }
 
-// Provider is the interface that every channel adapter must implement.
+// Provider is the interface every e-mail adapter implements (SMS goes through
+// SMSSender, which sends one text to many numbers at once).
 // The delivery package depends on this interface — never on a vendor SDK directly.
 //
 // Implementations must:

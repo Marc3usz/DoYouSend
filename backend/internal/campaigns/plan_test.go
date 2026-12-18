@@ -1,4 +1,4 @@
-package delivery
+package campaigns
 
 import (
 	"strings"
@@ -66,7 +66,7 @@ func TestNewPlan(t *testing.T) {
 				t.Fatalf("deliveries = %+v, want channels %v", got.Deliveries, tt.channels)
 			}
 			for j, d := range got.Deliveries {
-				if d.Channel != tt.channels[j] || d.Status != StatusPending || d.Parts != 1 {
+				if d.Channel != tt.channels[j] || d.Status != StatusQueued || d.Parts != 1 {
 					t.Errorf("delivery %d = %+v", j, d)
 				}
 			}
@@ -91,7 +91,7 @@ func TestNewPlanRenderFailureOnlyFailsThatRecipient(t *testing.T) {
 			t.Errorf("delivery = %+v, want failed naming the placeholder", d)
 		}
 	}
-	if ok := plan.Recipients[1].Deliveries[0]; ok.Status != StatusPending {
+	if ok := plan.Recipients[1].Deliveries[0]; ok.Status != StatusQueued {
 		t.Errorf("other recipient delivery = %+v, want pending", ok)
 	}
 }
@@ -134,7 +134,7 @@ func TestPlanStatus(t *testing.T) {
 		{"all sent", withStatuses(false, StatusSent, StatusDelivered), BatchDone},
 		{"one failed", withStatuses(false, StatusSent, StatusFailed), BatchDoneWithErrors},
 		{"unreachable", withStatuses(true), BatchDoneWithErrors},
-		{"pending wins over failed", withStatuses(false, StatusFailed, StatusPending), BatchRunning},
+		{"pending wins over failed", withStatuses(false, StatusFailed, StatusQueued), BatchRunning},
 		{"sending", withStatuses(false, StatusSending), BatchRunning},
 	}
 	for _, tt := range tests {
@@ -146,103 +146,42 @@ func TestPlanStatus(t *testing.T) {
 	}
 }
 
-func TestAdvance(t *testing.T) {
+func TestRetryClassOf(t *testing.T) {
 	tests := []struct {
-		current, next, want Status
+		name string
+		d    Delivery
+		want RetryClass
 	}{
-		{StatusPending, StatusSending, StatusSending},
-		{StatusPending, StatusSent, StatusSent},
-		{StatusSent, StatusDelivered, StatusDelivered},
-		{StatusSent, StatusFailed, StatusFailed},
-		{StatusSent, StatusSending, StatusSent},
-		{StatusSent, StatusSent, StatusSent},
-		{StatusDelivered, StatusFailed, StatusDelivered},
-		{StatusFailed, StatusDelivered, StatusFailed},
-		{StatusPending, "bogus", StatusPending},
+		{"queued", Delivery{Status: StatusQueued}, RetryNot},
+		{"delivered", Delivery{Status: StatusDelivered}, RetryNot},
+		{"failed permanently", Delivery{Status: StatusFailed, ErrorClass: providers.ClassPermanent, ErrorCode: "invalid_recipient"}, RetrySafe},
+		{"failed after retries", Delivery{Status: StatusFailed, ErrorClass: providers.ClassTransient}, RetrySafe},
+		{"failed report", Delivery{Status: StatusFailed, ErrorClass: providers.ClassPermanent, ErrorCode: "smsplanet_dlr_9"}, RetrySafe},
+		{"render", Delivery{Status: StatusFailed, ErrorClass: providers.ClassPermanent, ErrorCode: codeRender}, RetryNot},
+		{"too long", Delivery{Status: StatusFailed, ErrorClass: providers.ClassPermanent, ErrorCode: codeTooLong}, RetryNot},
+		{"unknown outcome", Delivery{Status: StatusUnknown, ErrorClass: providers.ClassUnknown}, RetryUncertain},
+		{"failed unknown class", Delivery{Status: StatusFailed, ErrorClass: providers.ClassUnknown}, RetryUncertain},
 	}
 	for _, tt := range tests {
-		if got := Advance(tt.current, tt.next); got != tt.want {
-			t.Errorf("Advance(%s, %s) = %s, want %s", tt.current, tt.next, got, tt.want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RetryClassOf(tt.d); got != tt.want {
+				t.Errorf("RetryClassOf() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
-func TestRetryPlan(t *testing.T) {
-	plan := Plan{
-		Subject: "Ogloszenie",
-		Recipients: []PlannedRecipient{
-			{
-				RecipientID: "rec-1",
-				Deliveries: []Delivery{
-					{Channel: providers.ChannelEmail, Status: StatusSent, ProviderMessageID: "msg-1"},
-					{Channel: providers.ChannelSMS, Status: StatusFailed, Error: "transient: gateway timeout", Attempts: 3},
-					{Channel: providers.ChannelEmail, Status: StatusFailed, Error: "unclassified provider error", Attempts: 1},
-					{Channel: providers.ChannelEmail, Status: StatusFailed, Error: "permanent: invalid recipient address or number", Attempts: 1},
-				},
-			},
-			{
-				RecipientID: "rec-2",
-				Deliveries: []Delivery{
-					{Channel: providers.ChannelEmail, Status: StatusDelivered, ProviderMessageID: "msg-2"},
-					{Channel: providers.ChannelSMS, Status: StatusSending, Attempts: 1},
-				},
-			},
-			{
-				RecipientID: "rec-3",
-				Unreachable: true,
-			},
-		},
-	}
-
-	if retryable, uncertain := plan.RetryCounts(); retryable != 2 || uncertain != 1 {
-		t.Errorf("RetryCounts() = %d, %d; want 2, 1", retryable, uncertain)
-	}
-
-	retriedPlan, count := plan.RetryPlan(false)
-	if count != 2 {
-		t.Fatalf("count = %d, want 2", count)
-	}
-
-	// rec-1: email is still sent; transient SMS is pending again, keeping its last
-	// error and cumulative attempts for the history.
-	del0 := retriedPlan.Recipients[0].Deliveries[0]
-	if del0.Status != StatusSent || del0.ProviderMessageID != "msg-1" {
-		t.Errorf("del0 = %+v, want StatusSent", del0)
-	}
-	del1 := retriedPlan.Recipients[0].Deliveries[1]
-	if del1.Status != StatusPending || del1.Error != "transient: gateway timeout" || del1.Attempts != 3 {
-		t.Errorf("del1 = %+v, want StatusPending keeping error and 3 attempts", del1)
-	}
-
-	// rec-1: an unclassified error may have reached the gateway, so it stays failed;
-	// a permanent one is sent again (the contact may have been corrected).
-	delUnclass := retriedPlan.Recipients[0].Deliveries[2]
-	if delUnclass.Status != StatusFailed || delUnclass.Error != "unclassified provider error" {
-		t.Errorf("delUnclass = %+v, want StatusFailed", delUnclass)
-	}
-	delPerm := retriedPlan.Recipients[0].Deliveries[3]
-	if delPerm.Status != StatusPending {
-		t.Errorf("delPerm = %+v, want StatusPending", delPerm)
-	}
-
-	withUncertain, count := plan.RetryPlan(true)
-	if count != 3 || withUncertain.Recipients[0].Deliveries[2].Status != StatusPending {
-		t.Errorf("RetryPlan(true) count = %d, unclassified = %+v; want 3 and pending", count, withUncertain.Recipients[0].Deliveries[2])
-	}
-
-	// rec-2: delivered is untouched, sending is untouched
-	del2 := retriedPlan.Recipients[1].Deliveries[0]
-	if del2.Status != StatusDelivered {
-		t.Errorf("del2 = %+v, want StatusDelivered", del2)
-	}
-	del3 := retriedPlan.Recipients[1].Deliveries[1]
-	if del3.Status != StatusSending {
-		t.Errorf("del3 = %+v, want StatusSending", del3)
-	}
-
-	// Original plan was untouched
-	if plan.Recipients[0].Deliveries[1].Status != StatusFailed {
-		t.Errorf("original plan modified: %+v", plan.Recipients[0].Deliveries[1])
+func TestRetryCounts(t *testing.T) {
+	p := Plan{Recipients: []PlannedRecipient{{Deliveries: []Delivery{
+		{Status: StatusFailed, ErrorClass: providers.ClassPermanent},
+		{Status: StatusUnknown},
+	}}, {Deliveries: []Delivery{
+		{Status: StatusSent},
+		{Status: StatusFailed, ErrorCode: codeRender},
+	}}}}
+	retryable, uncertain := p.RetryCounts()
+	if retryable != 1 || uncertain != 1 {
+		t.Errorf("RetryCounts() = %d, %d; want 1, 1", retryable, uncertain)
 	}
 }
 
