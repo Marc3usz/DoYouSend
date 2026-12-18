@@ -173,6 +173,14 @@ describe('failureReasonText', () => {
 		],
 		['render body: missing value', 'brak danych do pola w treści (np. imienia)'],
 		['message rejected by carrier or invalid recipient number', 'nieprawidłowy adres lub numer'],
+		[
+			'permanent: credentials rejected',
+			'operator odrzucił klucz API lub login — popraw ustawienia wysyłki i wyślij ponownie'
+		],
+		[
+			'permanent: sender not verified',
+			'operator nie przyjmuje adresu nadawcy — zweryfikuj go i wyślij ponownie'
+		],
 		['bounced: mailbox full', 'błąd operatora']
 	])('%s', (raw, want) => {
 		expect(failureReasonText(raw)).toBe(want);

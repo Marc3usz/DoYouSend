@@ -92,6 +92,14 @@ export function failureReasonText(reason: string): string {
 		],
 		[r.startsWith('unclassified'), 'nieznany wynik — wiadomość mogła dotrzeć'],
 		[r.includes('invalid recipient'), 'nieprawidłowy adres lub numer'],
+		[
+			r.includes('credentials rejected'),
+			'operator odrzucił klucz API lub login — popraw ustawienia wysyłki i wyślij ponownie'
+		],
+		[
+			r.includes('sender not verified'),
+			'operator nie przyjmuje adresu nadawcy — zweryfikuj go i wyślij ponownie'
+		],
 		[r.includes('rate limit'), 'operator chwilowo ograniczył wysyłkę'],
 		[r.includes('no sender configured'), 'brak skonfigurowanego operatora'],
 		[
