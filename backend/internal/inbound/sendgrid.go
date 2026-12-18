@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,13 +21,61 @@ type SendGridInbound struct {
 	DKIM string
 	// SpamScore is nil when spam checking is off.
 	SpamScore *float64
-	// EnvelopeTo are the SMTP recipients (the "envelope" field).
-	EnvelopeTo []string
+	// EnvelopeTo are the SMTP recipients and EnvelopeFrom the SMTP sender
+	// (the "envelope" field).
+	EnvelopeTo   []string
+	EnvelopeFrom string
 }
 
-// Authenticated reports whether SPF or DKIM passed for the sender's domain.
+// Authenticated reports whether the From address is vouched for, the way DMARC
+// checks alignment: a DKIM signature that passed for the From domain, or an SPF
+// pass for an envelope sender in the From domain. A pass for some other domain
+// proves nothing about From, which anyone can write.
 func (s SendGridInbound) Authenticated() bool {
-	return strings.EqualFold(strings.TrimSpace(s.SPF), "pass") || strings.Contains(strings.ToLower(s.DKIM), "pass")
+	from := domainOf(s.Email.From)
+	if from == "" {
+		return false
+	}
+	for _, d := range dkimPasses(s.DKIM) {
+		if aligned(from, d) {
+			return true
+		}
+	}
+	return strings.EqualFold(strings.TrimSpace(s.SPF), "pass") && aligned(from, domainOf(s.EnvelopeFrom))
+}
+
+// dkimPasses lists the signing domains SendGrid reports as passed, from a
+// value like "{@a.example : pass, @b.example : fail}".
+func dkimPasses(v string) []string {
+	var out []string
+	for _, f := range strings.Split(strings.Trim(strings.TrimSpace(v), "{}"), ",") {
+		domain, result, ok := strings.Cut(f, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(result), "pass") {
+			continue
+		}
+		if d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "@")); d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// aligned reports whether the verified domain covers the From domain: the same
+// domain or a parent of it. A signature by szkola.example covers From
+// kadra.szkola.example; one by mail.szkola.example does not cover szkola.example.
+func aligned(from, verified string) bool {
+	if verified == "" {
+		return false
+	}
+	return from == verified || strings.HasSuffix(from, "."+verified)
+}
+
+func domainOf(addr string) string {
+	at := strings.LastIndexByte(addr, '@')
+	if at < 0 {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(addr[at+1:]), ">"))
 }
 
 // ParseSendGridInbound reads the multipart/form-data body SendGrid posts.
@@ -70,27 +119,24 @@ func ParseSendGridInbound(contentType string, body []byte) (SendGridInbound, err
 	if v, err := strconv.ParseFloat(strings.TrimSpace(fields["spam_score"]), 64); err == nil {
 		out.SpamScore = &v
 	}
-	out.EnvelopeTo = envelopeTo(fields["envelope"])
+	out.EnvelopeTo, out.EnvelopeFrom = envelope(fields["envelope"])
 	return out, nil
 }
 
-// envelopeTo pulls the "to" list out of {"to":["a@b"],"from":"c@d"} without
-// failing on anything unexpected.
-func envelopeTo(s string) []string {
-	i := strings.Index(s, `"to"`)
-	if i < 0 {
-		return nil
+// envelope reads {"to":["a@b"],"from":"c@d"}; anything unexpected gives
+// empty values rather than an error.
+func envelope(s string) (to []string, from string) {
+	var env struct {
+		To   []string `json:"to"`
+		From string   `json:"from"`
 	}
-	s = s[i:]
-	start, end := strings.IndexByte(s, '['), strings.IndexByte(s, ']')
-	if start < 0 || end < start {
-		return nil
+	if json.Unmarshal([]byte(s), &env) != nil {
+		return nil, ""
 	}
-	var out []string
-	for _, f := range strings.Split(s[start+1:end], ",") {
-		if a := strings.ToLower(strings.Trim(strings.TrimSpace(f), `"`)); strings.Contains(a, "@") {
-			out = append(out, a)
+	for _, a := range env.To {
+		if a = strings.ToLower(strings.TrimSpace(a)); strings.Contains(a, "@") {
+			to = append(to, a)
 		}
 	}
-	return out
+	return to, strings.ToLower(strings.TrimSpace(env.From))
 }

@@ -102,3 +102,29 @@ func TestStripQuote(t *testing.T) {
 		})
 	}
 }
+
+func TestSendGridInboundAuthenticated(t *testing.T) {
+	tests := []struct {
+		name, from, spf, dkim, envFrom string
+		want                           bool
+	}{
+		{"dkim pass for the From domain", "nauczyciel@szkola.example.test", "", "{@szkola.example.test : pass}", "", true},
+		{"dkim pass for a parent domain", "nauczyciel@kadra.szkola.example.test", "", "{@szkola.example.test : pass}", "", true},
+		{"dkim pass for another domain", "nauczyciel@szkola.example.test", "", "{@obcy.example.test : pass}", "", false},
+		{"dkim pass for a lookalike suffix", "nauczyciel@szkola.example.test", "", "{@la.example.test : pass}", "", false},
+		{"dkim fail for the From domain", "nauczyciel@szkola.example.test", "", "{@szkola.example.test : fail}", "", false},
+		{"second signature passes", "nauczyciel@szkola.example.test", "", "{@obcy.example.test : pass, @szkola.example.test : pass}", "", true},
+		{"spf pass with an aligned envelope", "nauczyciel@szkola.example.test", "pass", "", "bounce@szkola.example.test", true},
+		{"spf pass with a foreign envelope", "nauczyciel@szkola.example.test", "pass", "", "atak@obcy.example.test", false},
+		{"spf pass without an envelope", "nauczyciel@szkola.example.test", "pass", "", "", false},
+		{"nothing", "nauczyciel@szkola.example.test", "none", "none", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := SendGridInbound{Email: Email{From: tt.from}, SPF: tt.spf, DKIM: tt.dkim, EnvelopeFrom: tt.envFrom}
+			if got := in.Authenticated(); got != tt.want {
+				t.Errorf("Authenticated() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

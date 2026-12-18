@@ -296,6 +296,8 @@ func (a *Admin) simulate(w http.ResponseWriter, r *http.Request) {
 		mw := multipart.NewWriter(&buf)
 		_ = mw.WriteField("email", raw)
 		_ = mw.WriteField("SPF", "pass")
+		envJSON, _ := json.Marshal(map[string]any{"to": []string{req.To}, "from": req.From})
+		_ = mw.WriteField("envelope", string(envJSON))
 		if err := mw.Close(); err != nil {
 			httpx.Error(w, http.StatusInternalServerError, httpx.ErrorBody{Code: "internal", Message: "internal error"})
 			return
