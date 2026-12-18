@@ -1889,7 +1889,8 @@ components:
             ADR-0021: email_reply_to - adres odpowiedzi dla wysylek ze wspolnego adresu (puste:
             odpowiedzi ida na EMAIL_FROM); email_sender_default - own (domyslnie adres autora, gdy
             operator go przyjmie) albo shared (zawsze EMAIL_FROM). sms_max_parts - limit czesci jednego
-            SMS-a; dluzsza wiadomosc jest odrzucana przed wysylka (0 = bez limitu).
+            SMS-a; dluzsza wiadomosc jest odrzucana przed wysylka (0 = bez limitu; przy SMSPlanet
+            limit wynosi najwyzej 6, bo tyle czesci przyjmuje bramka).
             SMS (2.0): sms_two_way_number - numer 2WAY, z ktorego wychodza SMS-y z mozliwoscia
             odpowiedzi (pusty: bez odpowiedzi SMS, nadawca to sms_sender_name); smsplanet_webhook_key -
             klucz podpisu raportow; smsplanet_inbound_token - sekret w adresie przekazywania odpowiedzi;
@@ -2368,7 +2369,8 @@ components:
         smsPartLimit:
           type: integer
           description: |
-            Limit czesci jednego SMS-a z ustawien (sms_max_parts); 0 = bez limitu. SMS dluzszy od limitu
+            Limit czesci jednego SMS-a z ustawien (sms_max_parts); 0 = bez limitu, przy SMSPlanet
+            najwyzej 6. SMS dluzszy od limitu
             nie jest wysylany - wsad oznacza go jako nieudany przed wysylka (bez kosztu), e-mail idzie.
 
     BatchStatus:

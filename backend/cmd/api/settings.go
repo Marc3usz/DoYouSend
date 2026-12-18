@@ -17,6 +17,7 @@ import (
 	"github.com/Marc3usz/DoYouSend/backend/internal/iam"
 	"github.com/Marc3usz/DoYouSend/backend/internal/inbound"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/setup"
+	"github.com/Marc3usz/DoYouSend/backend/internal/providers/sms/smsplanet"
 	"github.com/Marc3usz/DoYouSend/backend/internal/senders"
 	"github.com/Marc3usz/DoYouSend/backend/internal/settings"
 )
@@ -171,6 +172,17 @@ func replyDomain(s settings.Snapshot) string {
 		return ""
 	}
 	return s.Value(settings.KeyInboundEmailDomain)
+}
+
+// smsMaxParts is the part limit campaigns are checked against before anything
+// is sent: the panel's setting, capped by what SMSPlanet accepts (it rejects a
+// longer message with error 104, after the campaign was already confirmed).
+func smsMaxParts(s settings.Snapshot) int {
+	n := s.SMSMaxParts()
+	if s.Value(settings.KeySMSProvider) == "smsplanet" && (n <= 0 || n > smsplanet.MaxParts) {
+		return smsplanet.MaxParts
+	}
+	return n
 }
 
 // inboundConfig is how received answers are matched and who is told.

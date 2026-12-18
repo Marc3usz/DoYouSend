@@ -106,7 +106,7 @@ func main() {
 
 		mux.Handle("POST /api/messages/preview", perRequest(func() http.Handler {
 			return messaging.HandlePreview(messaging.NewPreviewer(resolver, currentPrice()).
-				WithSMSPartLimit(settingsSvc.Current().SMSMaxParts()), logger)
+				WithSMSPartLimit(smsMaxParts(settingsSvc.Current())), logger)
 		}))
 		importer := recipients.NewImporter(recipientStore)
 		mux.Handle("POST /api/recipients/import/check", recipients.HandleImportFile(importer.Check, logger))
@@ -158,7 +158,7 @@ func main() {
 			Notify: worker,
 			Logger: logger,
 		})
-		campaignService.SetSMSMaxParts(settingsSvc.Current().SMSMaxParts())
+		campaignService.SetSMSMaxParts(smsMaxParts(settingsSvc.Current()))
 		campaigns.NewHandler(campaignService, campaignStore, currentCaller, logger).Register(mux)
 		mux.Handle("POST /api/admin/settings/test", handleTestMessage(live, settingsSvc, iamSvc, logger))
 
@@ -234,7 +234,7 @@ func main() {
 		settingsSvc.SetBusy(worker.Busy)
 		settingsSvc.OnChange(func(snap settings.Snapshot) {
 			campaignService.SetSMSPrice(snap.SMSPriceMilli())
-			campaignService.SetSMSMaxParts(snap.SMSMaxParts())
+			campaignService.SetSMSMaxParts(smsMaxParts(snap))
 			senderIDs.SetOptions(senderOptions(live))
 		})
 		settings.NewHandler(settingsSvc, func(ctx context.Context) string {
