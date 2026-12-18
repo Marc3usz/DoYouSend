@@ -82,15 +82,30 @@ Wartości w `.env`:
 
 Po starcie aplikacja jest w **trybie testowym**: nic nie trafia do odbiorców. Kolejność:
 
-1. Panel administratora → **Ustawienia wysyłki**. Wybierz SendGrid dla e-maili i SMSAPI dla
-   SMS-ów, wpisz klucze API i nadawcę.
+1. Panel administratora → **Ustawienia wysyłki**. Wybierz SendGrid dla e-maili i SMSPlanet dla
+   SMS-ów, wpisz klucze API, nadawcę i numer 2WAY (bez numeru SMS-y wychodzą z nazwy nadawcy
+   i nie da się na nie odpisać). W polu „Adres aplikacji” wpisz `https://<domena>` — trafia do
+   linków w powiadomieniach o odpowiedziach.
 2. Wyślij wiadomość testową z tej samej strony (w trybie testowym nic nie wychodzi).
-3. Ustaw webhooki operatorów, żeby historia pokazywała doręczenia:
+3. Ustaw webhooki operatorów, żeby historia pokazywała doręczenia, a skrzynka odpowiedzi.
+   Tajne tokeny wymyśl sam (np. `openssl rand -hex 24`) i wpisz te same wartości w panelu:
    - SendGrid → Settings → Mail Settings → Event Webhook: adres
-     `https://<domena>/providers/email/events`, włącz podpisywanie i wklej klucz publiczny
-     w panelu (pole „Klucz publiczny webhooka zdarzeń SendGrid”).
-   - SMSAPI → adres callbacku: `https://<domena>/providers/sms/dlr/<token>`, gdzie `<token>`
-     to wartość z pola „Token raportów doręczeń SMSAPI” w panelu (wymyśl długi losowy ciąg, np. `openssl rand -hex 24`).
+     `https://<domena>/providers/email/sendgrid/events`, włącz podpisywanie i wklej klucz
+     publiczny w panelu (pole „Klucz publiczny webhooka zdarzeń SendGrid”).
+   - SMSPlanet → Webhooki: powiadomienia o statusie na
+     `https://<domena>/providers/sms/smsplanet/status`; klucz podpisu (Signature Key) wklej
+     w panelu w pole „Klucz podpisu powiadomień o doręczeniu”.
+   - SMSPlanet → Odbieranie wiadomości → Ustawienia: przekierowanie odpowiedzi na URL
+     `https://<domena>/providers/sms/smsplanet/inbound/<token>` (token z pola „Sekret
+     adresu odpowiedzi SMS”).
+   - Odpowiedzi e-mail (opcjonalnie): rekord MX osobnej subdomeny (np. `odp.<domena szkoły>`)
+     na `mx.sendgrid.net`, w SendGrid → Settings → Inbound Parse host tej subdomeny i URL
+     `https://<domena>/providers/email/sendgrid/inbound/<token>` z zaznaczonym „POST the raw,
+     full MIME message”; w panelu (sekcja Odpowiedzi) „Domena odpowiedzi e-mail” i „Sekret adresu Inbound Parse”.
+     Szczegóły i kierowanie odpowiedzi: `docs/integracje.md`, rozdział 10.
+   - Po pierwszej prawdziwej odpowiedzi SMS sprawdź Panel → **Zdarzenia od operatorów**: format
+     przekierowania SMSPlanet nie jest udokumentowany, a nierozpoznane żądanie trafi tam do
+     zdarzeń martwych (da się je przetworzyć ponownie po poprawce).
 4. **Prawdziwą wysyłkę włączasz dopiero za zgodą opiekuna projektu** (`description.md`):
    kafelek „Prawdziwa wysyłka”, zapis, wpisanie `WYSYŁAJ` w okienku.
 

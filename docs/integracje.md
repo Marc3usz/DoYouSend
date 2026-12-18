@@ -8,61 +8,43 @@ zob. `docs/podzial-pracy.md`).
 
 ## 1. Architektura integracji
 
-Zgodnie z `description.md`, ADR-0003 i ADR-0008 integracje działają za wspólnym interfejsem
-`providers.Provider`:
-
-```go
-type Provider interface {
-    Send(ctx context.Context, msg Message) (Result, error)
-    Channel() Channel
-}
-```
+Od wersji 2.0 nic nie wysyła wiadomości „w locie” i nic nie przetwarza webhooka w trakcie
+żądania. Oba kierunki idą przez tabele w PostgreSQL:
 
 ```
-                        ┌────────────────────────┐
-                        │   delivery.Dispatcher  │
-                        └───────────┬────────────┘
-                                    │ Send(ctx, msg)
-            ┌───────────────────────┴───────────────────────┐
-            ▼                                               ▼
-┌────────────────────────┐                     ┌────────────────────────┐
-│  e-mail (Provider)     │                     │   SMS (Provider)       │
-├────────────────────────┤                     ├────────────────────────┤
-│ • SMTP / Mailpit       │                     │ • Fake SMS (in-memory) │
-│ • SendGrid (REST API)  │                     │ • SMSAPI (REST API)    │
-└───────────┬────────────┘                     └───────────┬────────────┘
-            │                                               │
-            │ (WrapDryRun gdy DRY_RUN=true)                 │
-            ▼                                               ▼
-┌────────────────────────┐                     ┌────────────────────────┐
-│ Webhook: SendGrid Evt  │                     │ Webhook: SMSAPI DLR    │
-│ POST /providers/email/ │                     │ GET/POST /providers/   │
-│ events                 │                     │ sms/dlr[/{token}]      │
-└───────────┬────────────┘                     └───────────┬────────────┘
-            │                                               │
-            └───────────────────────┬───────────────────────┘
-                                    ▼
-                     ┌─────────────────────────────┐
-                     │ PGDeliveryReportConsumer    │
-                     │ (UPDATE deliveries status)  │
-                     └──────────────┬──────────────┘
-                                    │ brak dopasowania (w trakcie dispatch)
-                                    ▼
-                     ┌─────────────────────────────┐
-                     │ unmatched_delivery_reports  │
-                     │ (bufor do chwili zapisu ID) │
-                     └─────────────────────────────┘
+ kampania / odpowiedź z aplikacji / kopia odpowiedzi
+                │  INSERT (ta sama transakcja co wiadomość)
+                ▼
+   deliveries (status queued) ── outbox.Worker ──► e-mail: Mailpit/SMTP, SendGrid
+                ▲                (SKIP LOCKED,     SMS:    fake, SMSPlanet (paczki numerów)
+                │                 ponowienia,
+                │                 pauza kanału)
+                │ UPDATE statusu
+                │
+   provider_events ◄── webhooki /providers/* (podpis albo token, zapis i 200 OK)
+   (inbox)       └──── inbound.Processor ──► raporty doręczeń → deliveries
+                                         └─► odpowiedzi → conversations / messages
 ```
 
-> **Odporność na wyścigi DLR (ADR-0011):** gdy raport doręczenia przychodzi w trakcie wysyłki
-> wsadu (zanim wiersz w `deliveries` dostanie `provider_message_id`), konsument buforuje go
-> w tabeli `unmatched_delivery_reports`. Gdy dyspozytor zapisze identyfikator, wyzwalacz
-> w bazie uzgadnia status (tylko „do przodu”), więc raporty nie giną.
+- **Wysyłka (outbox, `backend/internal/outbox`).** Kampania, odpowiedź 1:1 i powiadomienie
+  zapisują wiersze `deliveries` w tej samej transakcji co wiadomość. Worker pobiera je przez
+  `FOR UPDATE SKIP LOCKED` z dzierżawą, wysyła i zapisuje wynik. Klasy błędów decydują o dalszym
+  losie: `transient` → ponowienie z rosnącym odstępem (30 s, podwajane do 30 min, najwyżej
+  5 prób), `permanent` → `failed` (SMS z paczki najpierw próbuje sam, żeby jeden zły numer nie
+  pogrążył reszty), `unknown` → `unknown` (operator mógł przyjąć wiadomość — nie wysyłamy
+  ponownie automatycznie), `config` → **pauza kanału**: wiadomości czekają w `queued`, aż
+  administrator poprawi ustawienia i wznowi kanał (Panel → Zdarzenia od operatorów).
+- **Odbiór (inbox, `backend/internal/inbound`).** Webhook sprawdza podpis albo token, zapisuje
+  surowe zdarzenie w `provider_events` (powtórzenie jest rozpoznawane i pomijane) i od razu
+  odpowiada `200 OK`. Procesor przetwarza zdarzenia w tle; nieudane ponawia (15 s, podwajane do
+  1 h, najwyżej 12 prób), potem oznacza jako martwe. Raport, który przyszedł przed zapisaniem
+  ID wiadomości, po prostu czeka na kolejną próbę. Martwe zdarzenie administrator może przetworzyć
+  ponownie z panelu (np. po poprawce parsera). Powody błędów nie zawierają danych osobowych.
 
 **Skąd API bierze konfigurację.** Przy starcie `backend/cmd/api` wczytuje ustawienia przez
 `settings.Service` (kolejność: wartość z panelu, zmienna środowiskowa, wartość domyślna z
-`backend/internal/settings/defs.go`) i buduje providerów przez `setup.NewLive`. Zapis w panelu
-podmienia providerów od razu, bez restartu. Gdy zapisane ustawienia nie dają się uruchomić,
+`backend/internal/settings/defs.go`) i buduje operatorów przez `setup.NewLive`. Zapis w panelu
+podmienia operatorów od razu, bez restartu. Gdy zapisane ustawienia nie dają się uruchomić,
 API startuje z samych zmiennych środowiskowych z wymuszonym `DRY_RUN`. Funkcja
 `setup.ConfigFromEnv()` służy już tylko testom.
 
@@ -70,12 +52,12 @@ API startuje z samych zmiennych środowiskowych z wymuszonym `DRY_RUN`. Funkcja
 
 ## 2. Bezpiecznik `DRY_RUN`
 
-Wszyscy providerzy są opakowani dekoratorem `providers.WrapDryRun`:
+Operatorzy są opakowani dekoratorami `WrapDryRunEmail` i `WrapDryRunSMS` (`backend/internal/providers/setup`):
 
 - Gdy `DRY_RUN=true` (domyślnie), żadne żądanie nie wychodzi poza aplikację. Provider zwraca
-  syntetyczny identyfikator (`dryrun-email-…`, `dryrun-sms-…`), więc cały przepływ — wsad,
-  statusy, historia — działa bez kosztów i bez ryzyka wysłania czegokolwiek prawdziwym osobom.
-- Wyłączenie `DRY_RUN` z operatorem, który wysyła poza komputer (SendGrid, SMSAPI albo SMTP na
+  syntetyczny identyfikator, a dostawa jest oznaczona jako symulowana, więc cały przepływ —
+  kampania, statusy, historia, skrzynka — działa bez kosztów i bez ryzyka wysłania czegokolwiek prawdziwym osobom.
+- Wyłączenie `DRY_RUN` z operatorem, który wysyła poza komputer (SendGrid, SMSPlanet albo SMTP na
   host inny niż `localhost`, adres pętli zwrotnej czy `mailpit`), wymaga w panelu wpisania
   `WYSYŁAJ` oraz zgody opiekuna projektu. `DRY_RUN_LOCK=true` w `.env` całkowicie blokuje
   wyłączenie trybu testowego.
@@ -125,10 +107,12 @@ Wysyłka przez REST API SendGrid v3 (`/v3/mail/send`). Żądanie buduje oficjaln
 - **Adres nadawcy:** SendGrid wysyła tylko z adresu zweryfikowanego albo z uwierzytelnionej
   domeny. Weryfikację pojedynczych nadawców zleca administrator z panelu (ADR-0016), a wybór
   adresu nadawcy dla wsadu i uwierzytelnianie domeny szkoły opisuje ADR-0021.
-- **Webhook zdarzeń (Event Webhook):** `POST /providers/email/events`, podpis ECDSA
+- **Webhook zdarzeń (Event Webhook):** `POST /providers/email/sendgrid/events` (stary adres
+  `/providers/email/events` też działa), podpis ECDSA
   w nagłówkach `X-Twilio-Email-Event-Webhook-Signature` i `X-Twilio-Email-Event-Webhook-Timestamp`
   (starsze niż 5 minut są odrzucane), klucz publiczny w ustawieniu „klucz webhooka SendGrid”
-  (`SENDGRID_WEBHOOK_PUBLIC_KEY`). Bez klucza endpoint odpowiada 503.
+  (`SENDGRID_WEBHOOK_PUBLIC_KEY`). Bez klucza endpoint odpowiada 404.
+- **Odpowiedzi e-mail (Inbound Parse):** rozdział 10.
 
 ---
 
@@ -140,28 +124,32 @@ Domyślny adapter. Zapamiętuje ostatnie 1000 SMS-ów w pamięci procesu i zwrac
 `fake-sms-N`. Do logu (poziom `INFO`) trafia tylko ID odbiorcy i ID wiadomości — nigdy numer
 ani treść. Status wysyłki i treść widać w historii, bo zapisuje je baza.
 
-### 4.2. Produkcyjnie: SMSAPI (`SMS_PROVIDER=smsapi`, ADR-0003)
+### 4.2. Produkcyjnie: SMSPlanet (`SMS_PROVIDER=smsplanet`)
 
-Wysyłka przez REST API SMSAPI (`https://api.smsapi.pl/sms.do`):
+Wersja 2.0 zastąpiła SMSAPI bramką SMSPlanet, wybraną do odbierania odpowiedzi przez numer
+dwukierunkowy (2WAY). Adapter SMSAPI i jego raporty (`/providers/sms/dlr`) usunięto. Klient
+opisuje punkt 4.3, odbiór odpowiedzi punkt 4.4.
 
-- Zmienne zapasowe:
+- Ustawienia (panel → Ustawienia wysyłki → SMS; zmienne zapasowe w `.env`):
   ```env
-  SMS_PROVIDER=smsapi
-  SMS_API_KEY=<token OAuth z panelu SMSAPI>
+  SMS_PROVIDER=smsplanet
+  SMSPLANET_API_TOKEN=<token z panelu SMSPlanet, zakładka Tokeny API>
+  SMSPLANET_WEBHOOK_KEY=<Signature Key z panelu SMSPlanet, zakładka Webhooki>
+  SMSPLANET_INBOUND_TOKEN=<losowy tajny ciąg, np. openssl rand -hex 24>
+  SMS_TWO_WAY_NUMBER=<numer 2WAY wykupiony w SMSPlanet>
   SMS_SENDER_NAME=SZKOLA-TEST
   SMS_TEST_MODE=false
-  SMSAPI_DLR_TOKEN=<losowy tajny ciąg>
   ```
-- **Tryb testowy:** `SMS_TEST_MODE=true` dodaje `test=1` — bramka sprawdza wiadomość, ale jej
-  nie wysyła i nie pobiera opłaty.
-- **Raporty doręczeń (DLR):** `GET` i `POST` na `/providers/sms/dlr` (token w `?token=`) albo
-  `/providers/sms/dlr/{token}`. Token jest porównywany z ustawieniem `SMSAPI_DLR_TOKEN` w czasie
-  stałym; bez tokenu endpoint odpowiada 503. Mapowanie statusów:
-  `DELIVERED` → `delivered`; `UNDELIVERED`, `EXPIRED`, `REJECTED`, `FAILED` → `failed`;
-  `SENT`, `ACCEPTED` → `sent`.
-
-> Wersja 2.0 zastępuje SMSAPI bramką SMSPlanet (punkty 4.3–4.5). Adapter SMSAPI zniknie razem
-> z przepisaniem wysyłki na kolejkę outbox.
+- **Nadawca SMS-a.** Kampania z włączonymi odpowiedziami wychodzi z numeru 2WAY (na nazwę
+  alfanumeryczną nie da się odpisać). Kampania bez odpowiedzi — z nazwy `SMS_SENDER_NAME`.
+  Gdy numer 2WAY nie jest ustawiony, wszystkie SMS-y idą z nazwy i odpowiedzi SMS są wyłączone.
+- **Raporty doręczeń:** w panelu SMSPlanet ustaw webhook powiadomień na
+  `https://<domena>/providers/sms/smsplanet/status`. Bez `SMSPLANET_WEBHOOK_KEY` endpoint
+  odpowiada 404; zły podpis → 401.
+- **Tryb testowy:** `SMS_TEST_MODE=true` — bramka sprawdza wiadomość, ale jej nie wysyła; takie
+  dostawy są oznaczone jako symulowane i nie liczą się do kosztów.
+- `SMS_CHUNK_SIZE` (domyślnie 100) — ile numerów z identyczną treścią idzie w jednym żądaniu.
+  Spersonalizowane treści różnią się między odbiorcami, więc trafiają do osobnych żądań.
 
 ### 4.3. SMSPlanet: klient (`backend/internal/providers/sms/smsplanet`)
 
@@ -201,16 +189,36 @@ API 2.3.0: https://smsplanet.pl/doc/slate/index.html.
 
 ### 4.4. SMSPlanet: odbieranie odpowiedzi (2WAY) — format do potwierdzenia
 
-Odpowiedzi przychodzą tylko na **numer 2WAY** (na nazwę alfanumeryczną nie da się odpisać).
-Bramka nie ma API do ich pobierania: w panelu (Odbieranie wiadomości → Ustawienia) ustawia się
-**przekierowanie na URL**. Dokumentacja nie opisuje formatu tego żądania ani podpisu, dlatego:
+Odpowiedzi przychodzą tylko na **numer 2WAY**. Bramka nie ma API do ich pobierania: w panelu
+SMSPlanet (Odbieranie wiadomości → Ustawienia) ustawia się **przekierowanie na URL**:
 
-- endpoint odpowiedzi ma tajny token w ścieżce i zapisuje surowe żądanie do `provider_events`
-  zanim cokolwiek sparsuje, więc nic nie ginie;
+```
+https://<domena>/providers/sms/smsplanet/inbound/<SMSPLANET_INBOUND_TOKEN>
+```
+
+Dokumentacja nie opisuje formatu tego żądania ani podpisu, dlatego:
+
+- tajny token w ścieżce zastępuje podpis (zły token → 404, jakby trasy nie było);
+- endpoint przyjmuje `GET` i `POST` i zapisuje **surowe** żądanie (metoda, query, treść) do
+  `provider_events`, zanim cokolwiek sparsuje, więc nic nie ginie;
 - `smsplanet.ParseInbound` przyjmuje formularz, query albo JSON z typowymi nazwami pól
-  (`from`/`sender`/`msisdn`, `text`/`msg`/`message`, …) — to **założenie**;
-- po pierwszym prawdziwym przekierowaniu poprawiamy parser i atrapę razem, a zaległe zdarzenia
-  przetwarzamy ponownie. Plan awaryjny: przekierowanie na e-mail do skrzynki odpowiedzi.
+  (`from`/`sender`/`msisdn`, `text`/`msg`/`message`, …) — to **założenie**; nierozpoznane
+  żądanie trafia do zdarzeń martwych w panelu;
+- po pierwszym prawdziwym przekierowaniu poprawiamy parser i atrapę razem, a martwe zdarzenia
+  przetwarzamy ponownie przyciskiem w panelu. Plan awaryjny: przekierowanie na e-mail.
+
+**Dopasowanie odpowiedzi SMS.** SMS nie niesie żadnego identyfikatora, więc odpowiedź łączymy
+z wątkiem po numerze nadawcy i oknie czasu (`SMS_REPLY_WINDOW_DAYS`, domyślnie 14 dni):
+szukamy pracowników, którzy w tym oknie wysłali SMS na ten numer (z tego numeru 2WAY, na który
+przyszła odpowiedź, gdy bramka go podaje). Jeden pracownik — jego wątek. Gdy pisało kilka osób, `SMS_AMBIGUOUS_REPLY` decyduje: `last_sender` (ostatni nadawca, wątek oznaczony
+jako przypisany automatycznie) albo `admin_queue` (wątek nieprzypisany, trafia do administratora).
+Gdy nikt nie pisał, odpowiedź znanego odbiorcy trafia do jego nieprzypisanego wątku, a numer
+spoza bazy tworzy wątek „nieznany nadawca” — oba w kolejce administratora.
+
+**Rezygnacja.** Odpowiedź złożona z samego słowa z `SMS_OPTOUT_KEYWORDS` (domyślnie
+`STOP,NIE,REZYGNUJE`, bez rozróżniania wielkości liter i polskich znaków) wypisuje odbiorcę
+z SMS-ów. Kolejne kampanie pomijają ten kanał, a odpowiedź z aplikacji nim nie wyjdzie.
+Administrator może cofnąć rezygnację w wątku (np. STOP wysłany przez pomyłkę).
 
 ### 4.5. Atrapa SMSPlanet (`smsplanet-mock`, port 8026)
 
@@ -241,10 +249,10 @@ Panel administratora (`/admin`) korzysta z dwóch endpointów; oba wymagają rol
 
 ### 5.1. SMS (`GET /api/stats/sms`)
 
-- Koszt liczony jest z ceny zapisanej przy każdym wsadzie w chwili wysyłki
-  (`message_batches.estimated_cost`), więc późniejsza zmiana ceny w panelu nie przelicza
+- Koszt liczony jest z ceny części zapisanej w kampanii w chwili wysyłki (`campaigns`), więc późniejsza zmiana ceny w panelu nie przelicza
   historii.
-- Wysyłki symulowane (`DRY_RUN`, provider `fake`) nie są liczone jako zużycie ani koszt.
+- Wysyłki symulowane (`DRY_RUN`, operator `fake`, tryb testowy SMSPlanet) nie są liczone jako
+  zużycie ani koszt. Odpowiedzi SMS z aplikacji są wyceniane po aktualnej cenie z panelu.
 - `plannedCostMilli` — koszt zaplanowanych części SMS w okresie; `billedCostMilli` — koszt
   części przyjętych przez operatora (`sent`, `delivered` oraz `failed` z `provider_message_id`).
   Wiadomości odrzucone przed przyjęciem nic nie kosztują.
@@ -295,25 +303,28 @@ razu, bez restartu.
 
 ## 8. Testy integracyjne
 
-Przepływ dyspozytor → PostgreSQL → raporty doręczeń → statystyki obejmuje test
-`backend/internal/providers/setup/delivery_integration_test.go`:
+Testy z tagiem `integration` działają na prawdziwym PostgreSQL; każdy tworzy i usuwa własny
+schemat, więc może używać tej samej bazy co `make dev-api`:
 
 ```bash
 make up
 make test-integration     # TEST_DATABASE_URL z .env (zob. .env.example)
-# albo tylko pakiety providerów:
-cd backend && TEST_DATABASE_URL="postgres://doyousend:doyousend@localhost:5432/doyousend?sslmode=disable" \
-  go test -tags integration -count=1 -v ./internal/providers/...
+# albo wybrane pakiety:
+cd backend && TEST_DATABASE_URL="postgres://doyousend:doyousend@localhost:5432/doyousend?sslmode=disable"   go test -tags integration -count=1 -p 1 ./internal/campaigns/... ./internal/inbound/... ./internal/conversations/...
 ```
 
-Każdy test tworzy i usuwa własny schemat, więc może używać tej samej bazy co `make dev-api`.
-Test:
+Najważniejsze scenariusze:
 
-1. buduje providerów przez `setup.New` z włączonym `DRY_RUN`,
-2. planuje wsad i wysyła e-maile oraz SMS-y przez `delivery.Dispatcher`,
-3. zapisuje wyniki i identyfikatory wiadomości w bazie,
-4. symuluje raporty doręczeń przez `PGDeliveryReportConsumer` (statusy `delivered`),
-5. sprawdza statusy, części i koszty w `sms.PGUsageStore` i `email.PGUsageStore`.
+- `internal/campaigns/flow_integration_test.go` — kampania od zapisu przez outbox do statusu
+  końcowego, rozbicie paczki SMS po błędzie trwałym, dwa workery bez podwójnej wysyłki, pauza
+  kanału, wygasła dzierżawa (`unknown`) rozstrzygnięta późnym raportem, idempotencja,
+  równoległe zakończenie kanału e-mail i SMS;
+- `internal/inbound/processor_integration_test.go` — raport SMSPlanet (podpis, duplikat,
+  wyłączony endpoint), raport przed zapisaniem ID (ponowienie, martwe, ponowne przetworzenie),
+  odpowiedź SMS i e-mail w wątku, spam i odpowiedzi automatyczne;
+- `internal/conversations/*_integration_test.go` — dopasowanie odpowiedzi, rezygnacja STOP,
+  odpowiedzi 1:1, powiadomienia;
+- `internal/providers/{sms,email}/usage_integration_test.go` — statystyki i koszty.
 
 ---
 
@@ -377,3 +388,64 @@ Notion ogranicza ruch do ok. **3 zapytań na sekundę** na integrację; klient p
 na zapytanie i przy odpowiedzi `429` czeka tyle, ile wskazuje `Retry-After` (maks. 30 s, do 4 prób).
 Używana wersja API: `Notion-Version: 2025-09-03` (zapytania idą do
 `POST /v1/data_sources/{id}/query`).
+
+---
+
+## 10. Komunikacja dwustronna: odpowiedzi e-mail i kierowanie odpowiedzi
+
+### 10.1. Odbiór odpowiedzi e-mail (SendGrid Inbound Parse)
+
+1. Wybierz domenę (najlepiej subdomenę) tylko na odpowiedzi, np. `odp.szkola.example.test`,
+   i ustaw jej rekord **MX** na `mx.sendgrid.net` (priorytet 10).
+2. W SendGrid: Settings → Inbound Parse → Add Host & URL. Host: ta domena, URL:
+   `https://<domena-aplikacji>/providers/email/sendgrid/inbound/<INBOUND_EMAIL_TOKEN>`,
+   zaznacz **POST the raw, full MIME message** i (zalecane) **Check incoming emails for spam**.
+3. W panelu (Ustawienia wysyłki → Odpowiedzi) wpisz `INBOUND_EMAIL_DOMAIN` i
+   `INBOUND_EMAIL_TOKEN` (losowy ciąg, ten sam co w URL-u).
+
+Od tej chwili e-maile kampanii z odpowiedziami mają `Reply-To: r+<token>@<domena>`, gdzie
+token wskazuje wątek. Odpowiedź łączymy z wątkiem kolejno: po tokenie z adresu, po nagłówkach
+`In-Reply-To`/`References` (nasz `Message-ID`), po adresie nadawcy w oknie
+`REPLY_WINDOW_DAYS` (domyślnie 30 dni). Pomijamy automatyczne odpowiedzi (urlopowe itp.) i spam
+powyżej `INBOUND_SPAM_THRESHOLD` (0 = przyjmuj wszystko). Załączniki nie są zapisywane — wątek
+pokazuje tylko ich nazwy i rozmiary. Cytowana poprzednia wiadomość jest odcinana w podglądzie,
+ale pełna treść zostaje do wglądu.
+
+Bez `INBOUND_EMAIL_DOMAIN` odpowiedzi e-mail idą tak jak w 1.x: prosto do skrzynki nadawcy
+(Reply-To nadawcy), bez wątku w aplikacji.
+
+**Odpowiedź pracownika ze skrzynki.** Kopia odpowiedzi wysłana nauczycielowi ma Reply-To
+wątku, więc nauczyciel może odpisać z własnej poczty, a system przekaże to rodzicowi jak
+odpowiedź z aplikacji. Przyjmujemy ją tylko wtedy, gdy nadawca jest właścicielem wątku albo
+administratorem **i** SendGrid potwierdził adres From: podpis DKIM ważny dla domeny z From albo
+SPF „pass” dla nadawcy koperty z tej samej domeny. Inaczej ktoś mógłby wpisać w From adres
+nauczyciela i pisać do rodziców w jego imieniu. Odrzucona wiadomość trafia do zdarzeń martwych.
+
+### 10.2. Dokąd trafiają odpowiedzi i kto dostaje powiadomienie
+
+Nic nie jest zaszyte w kodzie. Każda kampania zamraża w chwili wysyłki **politykę odpowiedzi**
+wyliczoną w tej kolejności (późniejsza wygrywa):
+
+1. ustawienia globalne (panel → Ustawienia wysyłki → Odpowiedzi),
+2. adres nadawcy (skrzynka nadawcy w panelu),
+3. użytkownik (wysyłający),
+4. sama kampania (pole „Odbiorcy mogą odpowiedzieć” w kreatorze, ewentualnie `replyRouting`).
+
+| Ustawienie | Wartości |
+|---|---|
+| `ALLOW_REPLIES_DEFAULT` | domyślny stan pola w kreatorze (`true`) |
+| `REPLY_ROUTING_DEFAULT` | `app_only` — tylko skrzynka w aplikacji; `app_and_mailbox` (domyślnie) — aplikacja i kopia w poczcie nadawcy; `mailbox_only` — jak w 1.x, Reply-To na skrzynkę nadawcy |
+| `NOTIFY_ON_REPLY_DEFAULT` | `none`, `notice` (domyślnie, krótka informacja z linkiem, bez treści), `full_copy` (pełna kopia także odpowiedzi SMS) |
+| `APP_URL` | adres aplikacji w linkach powiadomień |
+| `ADMIN_REASSIGN_ON_REPLY` | czy administrator odpisujący w cudzym wątku przejmuje go |
+
+Powiadomienia i kopie wychodzą tą samą kolejką co reszta (outbox), ze wspólnego adresu
+`EMAIL_FROM`. Treść odpowiedzi SMS w kopii jest dokładnie taka, jak przyszła.
+
+### 10.3. Symulator odpowiedzi (tylko `DRY_RUN`)
+
+W wątku administrator widzi sekcję „Symulacja odpowiedzi (tryb testowy)” (`POST /api/admin/simulate/inbound`).
+Zapisuje on zdarzenie tak, jakby przyszło od bramki SMS albo z Inbound Parse, i przechodzi przez
+ten sam procesor: dopasowanie, rezygnację STOP, powiadomienia. Pozwala to pokazać cały przepływ
+bez operatora. Przy wyłączonym `DRY_RUN` endpoint odpowiada 404, bo symulowana odpowiedź
+mogłaby wyzwolić prawdziwe e-maile.

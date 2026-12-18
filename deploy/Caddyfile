@@ -2,7 +2,8 @@
 {$DOMAIN} {
 	encode zstd gzip
 
-	# Webhooki operatorow (statusy SMSAPI i zdarzenia SendGrid) ida prosto do API.
+	# Webhooki operatorow (raporty i odpowiedzi SMSPlanet, zdarzenia i Inbound Parse SendGrid)
+	# ida prosto do API.
 	handle /providers/* {
 		reverse_proxy api:8080
 	}

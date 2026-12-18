@@ -8,7 +8,8 @@
   - **w `.env`** — wartości startowe (np. `DATABASE_URL`, `ADMIN_PASSWORD`) i opcjonalne
     wartości zapasowe dla panelu;
   - **w panelu** (Panel administratora → Ustawienia wysyłki, ADR-0018) — klucze API operatorów,
-    hasło SMTP, token DLR i token Notion. W tabeli `app_settings` są zaszyfrowane AES-256-GCM
+    hasło SMTP, klucz podpisu i token przekazywania odpowiedzi SMSPlanet, token Inbound Parse
+    i token Notion. W tabeli `app_settings` są zaszyfrowane AES-256-GCM
     kluczem spoza bazy: `SETTINGS_ENCRYPTION_KEY` albo plik `SETTINGS_KEY_FILE` (domyślnie
     `backend/settings.key`, tworzony przy pierwszym starcie, objęty `.gitignore` przez `*.key`).
     Zrzut bazy bez tego klucza nie ujawnia sekretów.
@@ -34,13 +35,13 @@
 
 - `DRY_RUN=true` jest domyślne: system rejestruje wiadomości, nic nie wychodzi na zewnątrz.
 - Lokalnie e-mail idzie do Mailpita, SMS do providera `fake`.
-- Wyłączenie `DRY_RUN` z operatorem wysyłającym poza komputer (SendGrid, SMSAPI, SMTP na host
+- Wyłączenie `DRY_RUN` z operatorem wysyłającym poza komputer (SendGrid, SMSPlanet, SMTP na host
   inny niż lokalny) wymaga w panelu wpisania `WYSYŁAJ`; `DRY_RUN_LOCK=true` blokuje to całkiem.
   Gdy trwa wysyłka wsadu, panel nie przełączy trybu ani operatora.
 - Podłączenie prawdziwej bramki SMS, prawdziwej usługi e-mail albo prawdziwych odbiorców
   wymaga przeglądu rozwiązania i zgody opiekuna projektu (`description.md`).
 - Masowa wysyłka wymaga końcowego potwierdzenia w UI. Wysyłkę przygotowuje i zatwierdza ten sam
-  użytkownik: `message_batches.created_by` i `confirmed_by` wskazują tę samą osobę, a
+  użytkownik: `campaigns.created_by` wskazuje tę osobę, a
   `audit_log` zapisuje `batch_sent` (kto, kiedy, ilu odbiorców) i każde `batch_retried`.
 - Każdy odbiorca dostaje osobną wiadomość — nikt nie widzi adresów ani numerów innych osób.
 
@@ -56,8 +57,27 @@
 - Reguły dostępu do API są w jednej tabeli: `backend/internal/iam/policy.go`. Nowy endpoint
   domyślnie wymaga zalogowania; jeśli ma być tylko dla administratora albo publiczny, dopisz
   regułę i test w `policy_test.go` w tym samym PR (ADR-0010). Publiczne są tylko `/healthz`,
-  logowanie i webhooki operatorów (`/providers/*`, chronione tokenem albo podpisem).
+  logowanie i webhooki operatorów (`/providers/*`, chronione tokenem albo podpisem; bez
+  skonfigurowanego sekretu odpowiadają 404).
 - Sesja to cookie `dys_session` (HttpOnly, SameSite=Lax, Secure poza `APP_ENV=development`);
   w bazie jest tylko skrót tokenu. Hasła: PBKDF2-SHA256, min. 12 znaków. Pierwsze konto:
   `make create-admin`.
 - Logi nie zawierają adresów e-mail, numerów telefonów ani treści wiadomości, tylko ID.
+
+## Odpowiedzi odbiorców (komunikacja dwustronna)
+
+- Odpowiedzi mogą zawierać dane wrażliwe (zdrowie, sytuacja rodzinna). Wątek widzi tylko jego
+  właściciel i administrator; dla każdego innego API odpowiada 404, żeby nie dało się sprawdzać
+  istnienia wątków. Wysyłający nie widzi adresu ani numeru nieznanego nadawcy.
+- Webhooki zapisują surowe zdarzenie w `provider_events` (także treść odpowiedzi). Panel zdarzeń
+  pokazuje tylko stan, liczbę prób i sklasyfikowany powód — nigdy treść, numer ani adres.
+  Powody błędów zapisywane przez procesor nie zawierają danych osobowych.
+- Załączniki odpowiedzi e-mail nie są przechowywane, zostają tylko nazwa, typ i rozmiar.
+- Odpowiedź pracownika wysłana z jego skrzynki jest przekazywana rodzicowi tylko wtedy, gdy
+  SendGrid potwierdził adres From (DKIM dla domeny z From albo SPF dla nadawcy koperty z tej
+  domeny) i nadawca jest właścicielem wątku albo administratorem. Sam nagłówek From każdy może
+  podrobić.
+- Rezygnacja („STOP” w SMS-ie albo decyzja administratora) jest respektowana przez kampanie
+  i odpowiedzi z aplikacji; zmianę przez administratora zapisuje `audit_log`
+  (`recipient_opt_out`), tak jak przekazanie wątku (`conversation_reassigned`).
+- Symulator odpowiedzi działa tylko przy `DRY_RUN`.

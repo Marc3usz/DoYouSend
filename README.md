@@ -26,7 +26,8 @@ Full requirements spec (in Polish): [`description.md`](description.md).
   composer (ADR-0013). Recipients from overlapping groups are deduplicated.
 - **Delivery that survives failures** — per-recipient, per-channel status; a failed recipient never
   aborts the batch. Transient errors are retried automatically with backoff; any failed delivery
-  can be re-sent from the history. A batch interrupted by an API restart is resumed on start-up.
+  can be re-sent from the history. Deliveries are rows in a Postgres outbox, so a restart loses
+  nothing; a send cut off mid-request is marked unknown rather than sent twice.
 - **History** — browse past batches with per-person statuses, errors, retries and excluded
   recipients. A sent batch never changes; "use as a basis" pre-fills a new message in the composer.
 - **Admin panel** — users and roles, an audit log, SMS and e-mail usage with cost, sender
@@ -34,7 +35,12 @@ Full requirements spec (in Polish): [`description.md`](description.md).
   ADR-0018): `DRY_RUN`, providers and API keys are edited in the UI (keys are encrypted in the
   database), with an explicit confirmation before real sending is switched on.
 - **Providers** — Mailpit and SendGrid (official SDK, EU region option, ADR-0014) for e-mail; Fake
-  and SMSAPI for SMS, with delivery reports.
+  and SMSPlanet for SMS (plus a local SMSPlanet mock on :8026), with delivery reports.
+- **Two-way communication (2.0)** — recipients can answer by SMS (SMSPlanet 2WAY number) or e-mail
+  (SendGrid Inbound Parse). Answers land in threads in the **Skrzynka** inbox with an unread
+  badge; staff reply 1:1 from the app (or from their mailbox), administrators reassign threads,
+  record opt-outs and see provider events. Where answers go and who is notified is configured
+  globally, per sender address, per user and per campaign — see `docs/integracje.md` §10.
 
 ## Requirements
 
@@ -123,7 +129,7 @@ Mailpit. To see the e-mails in Mailpit (<http://localhost:8025>), turn the test 
 `make dev-api`; a value saved in the panel wins over `.env`) while keeping the Mailpit e-mail
 provider on `localhost` and the `fake` SMS provider — this still sends nothing off your machine.
 With `fake`, text messages never leave the system; they land in the database and the history.
-Never turn `DRY_RUN` off with a real provider (SendGrid, SMSAPI, or SMTP to a non-local host)
+Never turn `DRY_RUN` off with a real provider (SendGrid, SMSPlanet, or SMTP to a non-local host)
 without the project supervisor's approval; the panel asks for an explicit confirmation then.
 
 ### Configuration: `.env` vs. the panel
@@ -180,11 +186,11 @@ The documents below are in Polish.
 |---|---|
 | [`docs/podzial-pracy.md`](docs/podzial-pracy.md) | domains, ownership, order of work |
 | [`docs/workflow-git.md`](docs/workflow-git.md) | branches, PRs, review, resolving conflicts |
-| [`docs/architektura.md`](docs/architektura.md) | layers, delivery flow, statuses |
+| [`docs/architektura.md`](docs/architektura.md) | packages, outbox/inbox, delivery flow, statuses |
 | [`docs/model-danych.md`](docs/model-danych.md) | tables, columns and the constraints behind the requirements |
 | [`docs/bezpieczenstwo.md`](docs/bezpieczenstwo.md) | secrets, test data, permissions |
 | [`docs/wdrozenie.md`](docs/wdrozenie.md) | running it on a server: HTTPS, backups, updates |
-| [`docs/integracje.md`](docs/integracje.md) | e-mail (Mailpit/SendGrid), SMS (Fake/SMSAPI), panel settings and Notion import |
+| [`docs/integracje.md`](docs/integracje.md) | e-mail (Mailpit/SendGrid), SMS (Fake/SMSPlanet), webhooks, answers and reply routing, panel settings, Notion import |
 | [`docs/api/openapi.yaml`](docs/api/openapi.yaml) | backend ↔ frontend API contract |
 | [`docs/adr/`](docs/adr/) | archive of past architecture decision records (no new ADRs are written) |
 | [`CLAUDE.md`](CLAUDE.md) | instructions for Claude Code |
