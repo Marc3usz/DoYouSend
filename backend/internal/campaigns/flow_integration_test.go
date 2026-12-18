@@ -391,3 +391,59 @@ func TestIdempotencyKeyIsUniquePerAuthor(t *testing.T) {
 		t.Error("alphanumeric sender read back as two-way")
 	}
 }
+
+// The e-mail and the SMS worker finish one campaign's deliveries at the same
+// time. The second must see what the first committed, or the campaign stays
+// running for good (found in a smoke run). Deterministic: the first finish is
+// held open while the second starts.
+func TestParallelChannelFinishesCompleteTheCampaign(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	b := f.create(t, []providers.Channel{providers.ChannelEmail, providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	mails, err := f.queue.Claim(ctx, providers.ChannelEmail, 10, time.Minute, "w1")
+	if err != nil || len(mails) != 2 {
+		t.Fatalf("Claim(email) = %d, %v", len(mails), err)
+	}
+	texts, err := f.queue.Claim(ctx, providers.ChannelSMS, 10, time.Minute, "w2")
+	if err != nil || len(texts) != 2 {
+		t.Fatalf("Claim(sms) = %d, %v", len(texts), err)
+	}
+
+	// Worker 1 records its e-mails and refreshes the campaign, not committed yet.
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE deliveries SET status = 'sent', sent_at = now(), locked_until = NULL, locked_by = NULL WHERE channel = 'email'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := outbox.RefreshCampaigns(ctx, tx, []string{b.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Worker 2 finishes the SMS meanwhile.
+	done := make(chan error, 1)
+	go func() {
+		out := make([]outbox.Outcome, len(texts))
+		for i, j := range texts {
+			out[i] = outbox.Outcome{DeliveryID: j.DeliveryID, CampaignID: j.CampaignID, Provider: "testsms",
+				Status: providers.StatusSent, ProviderMessageID: "sms-1", Parts: 1}
+		}
+		done <- f.queue.Finish(ctx, providers.ChannelSMS, out)
+	}()
+	time.Sleep(200 * time.Millisecond) // let worker 2 reach the campaign
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Finish(sms) error = %v", err)
+	}
+	got, err := f.store.Batch(ctx, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != campaigns.BatchDone || got.FinishedAt.IsZero() {
+		t.Errorf("campaign = %s (finished %v), want done", got.Status, got.FinishedAt)
+	}
+}

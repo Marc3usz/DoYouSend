@@ -196,6 +196,14 @@ func RefreshCampaigns(ctx context.Context, tx pgx.Tx, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	// The e-mail and SMS workers finish deliveries of one campaign at the same
+	// time. Without this lock each transaction would count the other's rows as
+	// still sending and both would leave the campaign running forever. Under
+	// READ COMMITTED the next statement takes a fresh snapshot, so whoever waits
+	// here sees what the other committed. Locks are taken in ID order.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM campaigns WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`, ids); err != nil {
+		return fmt.Errorf("lock campaigns: %w", err)
+	}
 	_, err := tx.Exec(ctx, `
 		WITH s AS (
 			SELECT m.campaign_id AS id,
