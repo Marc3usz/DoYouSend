@@ -32,11 +32,21 @@ Od wersji 2.0 nic nie wysyła wiadomości „w locie” i nic nie przetwarza web
   losie: `transient` → ponowienie z rosnącym odstępem (30 s, podwajane do 30 min, najwyżej
   5 prób), `permanent` → `failed` (SMS z paczki najpierw próbuje sam, żeby jeden zły numer nie
   pogrążył reszty), `unknown` → `unknown` (operator mógł przyjąć wiadomość — nie wysyłamy
-  ponownie automatycznie), `config` → **pauza kanału**: wiadomości czekają w `queued`, aż
-  administrator poprawi ustawienia i wznowi kanał (Panel → Zdarzenia od operatorów).
+  ponownie automatycznie), `config` (zły klucz, brak środków, nadawca SMS niedopuszczony) →
+  **pauza kanału**: wiadomości czekają w `queued`, aż administrator poprawi ustawienia i wznowi
+  kanał (Panel → Zdarzenia od operatorów). Gdy czekające wiadomości nie mogą wyjść takie, jakie
+  są (nadawca jest zapisany w wierszu), „Odrzuć zaległe i wznów” oznacza je jako nieudane — da
+  się je potem ponowić z historii. Niezweryfikowany adres nadawcy e-mail nie wstrzymuje kanału:
+  pada tylko wiadomość z tego adresu, reszta idzie dalej.
+- **Bezpieczniki outboxu.** Wiersz zakolejkowany przy `DRY_RUN` zostaje symulacją, nawet jeśli
+  przed jego wysłaniem włączono prawdziwą wysyłkę. Przed każdym wysłaniem worker odnawia
+  dzierżawę wierszy czekających w jego porcji, więc żaden nie zostanie uznany za `unknown`
+  i wysłany drugi raz po ręcznym ponowieniu. Rezygnacja odbiorcy (STOP) jest sprawdzana
+  w chwili wysyłki, a nie tylko przy planowaniu kampanii.
 - **Odbiór (inbox, `backend/internal/inbound`).** Webhook sprawdza podpis albo token, zapisuje
   surowe zdarzenie w `provider_events` (powtórzenie jest rozpoznawane i pomijane) i od razu
-  odpowiada `200 OK`. Procesor przetwarza zdarzenia w tle; nieudane ponawia (15 s, podwajane do
+  odpowiada `200 OK`. Po udanym przetworzeniu surowa treść jest usuwana (zostaje klucz
+  deduplikacji). Procesor przetwarza zdarzenia w tle; nieudane ponawia (15 s, podwajane do
   1 h, najwyżej 12 prób), potem oznacza jako martwe. Raport, który przyszedł przed zapisaniem
   ID wiadomości, po prostu czeka na kolejną próbę. Martwe zdarzenie administrator może przetworzyć
   ponownie z panelu (np. po poprawce parsera). Powody błędów nie zawierają danych osobowych.

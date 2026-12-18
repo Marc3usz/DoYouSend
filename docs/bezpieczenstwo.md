@@ -69,7 +69,9 @@
 - Odpowiedzi mogą zawierać dane wrażliwe (zdrowie, sytuacja rodzinna). Wątek widzi tylko jego
   właściciel i administrator; dla każdego innego API odpowiada 404, żeby nie dało się sprawdzać
   istnienia wątków. Wysyłający nie widzi adresu ani numeru nieznanego nadawcy.
-- Webhooki zapisują surowe zdarzenie w `provider_events` (także treść odpowiedzi). Panel zdarzeń
+- Webhooki zapisują surowe zdarzenie w `provider_events` (także treść odpowiedzi i załączniki
+  e-maila). Po udanym przetworzeniu surowa treść jest usuwana; zostaje tylko w zdarzeniach,
+  których nie dało się przetworzyć, do czasu ponownego przetworzenia. Panel zdarzeń
   pokazuje tylko stan, liczbę prób i sklasyfikowany powód — nigdy treść, numer ani adres.
   Powody błędów zapisywane przez procesor nie zawierają danych osobowych.
 - Załączniki odpowiedzi e-mail nie są przechowywane, zostają tylko nazwa, typ i rozmiar.
@@ -80,4 +82,8 @@
 - Rezygnacja („STOP” w SMS-ie albo decyzja administratora) jest respektowana przez kampanie
   i odpowiedzi z aplikacji; zmianę przez administratora zapisuje `audit_log`
   (`recipient_opt_out`), tak jak przekazanie wątku (`conversation_reassigned`).
-- Symulator odpowiedzi działa tylko przy `DRY_RUN`.
+- Symulator odpowiedzi działa tylko przy `DRY_RUN`; zdarzenie symulatora przetwarzane po
+  wyłączeniu `DRY_RUN` trafia do martwych, zamiast wysłać prawdziwą wiadomość.
+- **Brakuje jeszcze retencji treści wiadomości** w wątkach (`messages.redacted_at` istnieje
+  w schemacie, ale nic go nie ustawia), choć `description.md` ją zapowiada. Do zrobienia: zadanie
+  okresowe i ustawienie okresu w panelu.

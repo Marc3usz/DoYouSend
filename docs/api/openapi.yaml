@@ -183,7 +183,7 @@ paths:
         zapisywana (powtorzenie z tym samym Message-ID nie jest zapisywane drugi raz)
         i w tle przypisywana do watku: token z adresu r+<token>@domena, potem
         In-Reply-To/References, potem adres nadawcy w oknie reply_window_days. Spam powyzej
-        inbound_spam_threshold i automatyczne odpowiedzi sa pomijane. Tresc do 10 MiB.
+        inbound_spam_threshold i automatyczne odpowiedzi sa pomijane. Tresc do 30 MiB.
       security: []
       requestBody:
         required: true
@@ -197,7 +197,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/WebhookAck" }
         "404": { description: Zly token albo odbior odpowiedzi wylaczony }
-        "413": { description: Tresc wieksza niz 10 MiB }
+        "413": { description: Tresc wieksza niz 30 MiB }
         "503": { description: Nie udalo sie zapisac wiadomosci; SendGrid ponowi wysylke }
 
   /recipients:
@@ -1596,8 +1596,9 @@ paths:
       tags: [admin]
       summary: Wstrzymane kanaly wysylki
       description: |
-        Kanal jest wstrzymywany, gdy operator odrzuca konfiguracje (zly klucz, nieznany nadawca):
-        wiadomosci czekaja w kolejce (queued), zamiast padac jedna po drugiej.
+        Kanal jest wstrzymywany, gdy operator odrzuca konfiguracje (zly klucz, brak srodkow, nadawca
+        SMS niedopuszczony): wiadomosci czekaja w kolejce (queued), zamiast padac jedna po drugiej.
+        Niezweryfikowany adres nadawcy e-mail kanalu nie wstrzymuje - pada tylko ta wiadomosc.
       responses:
         "200":
           description: OK
@@ -1620,6 +1621,30 @@ paths:
         - { in: path, name: channel, required: true, schema: { $ref: "#/components/schemas/Channel" } }
       responses:
         "204": { description: Wznowiono; wysylka rusza od razu }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /admin/channel-pauses/{channel}/discard:
+    post:
+      tags: [admin]
+      summary: Odrzuca wiadomosci czekajace na wstrzymanym kanale i go wznawia
+      description: |
+        Dla sytuacji, gdy czekajace wiadomosci nie moga wyjsc takie, jakie sa (nadawca jest zapisany
+        w wierszu, np. nazwy nadawcy SMS nie da sie juz uzyc). Wiersze queued kanalu dostaja failed
+        z kodem discarded (mozna je ponowic z historii), pauza znika, nowe wiadomosci ruszaja.
+        Zapis w dzienniku: channel_discarded.
+      parameters:
+        - { in: path, name: channel, required: true, schema: { $ref: "#/components/schemas/Channel" } }
+      responses:
+        "200":
+          description: Odrzucono i wznowiono
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [failed]
+                properties:
+                  failed: { type: integer, description: Ile wiadomosci oznaczono jako nieudane }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 

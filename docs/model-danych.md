@@ -93,17 +93,25 @@ a odpowiedzi trafiają jednoznacznie do nich.
   odpowiedź dostarczoną dwa razy.
 - `attachments`: tylko metadane załączników odpowiedzi; treść jest odrzucana.
 - `redacted_at`: retencja wyczyściła treść.
+- `provider_event_id` (migracja 0003): zdarzenie operatora, z którego powstała odpowiedź
+  odbiorcy albo odpowiedź pracownika ze skrzynki. Unikalne, więc ponowne przetworzenie tego
+  samego zdarzenia niczego nie dubluje.
 
 **`deliveries`** (kolejka outbox)
 - `status`: `queued → sending → sent → delivered | failed`; `sending → unknown`, gdy wynik jest
   niepewny (np. timeout po wysłaniu). `unknown` nie jest ponawiany automatycznie.
 - `provider` przypięty przy utworzeniu, więc zmiana operatora w panelu nie przenosi rozpoczętej
   wysyłki. `simulated`: DRY_RUN albo tryb testowy operatora.
+- `dry_run` (migracja 0002): wiersz zakolejkowany przy DRY_RUN. Worker zawsze go symuluje, nawet
+  gdy przed wysyłką włączono prawdziwą wysyłkę; ponowienie tego nie zmienia.
 - `to_address`, `from_address`: znormalizowany adresat i nadawca. Służą do dopasowania raportów
   doręczeń i odpowiedzi SMS.
 - `attempts`, `next_attempt_at`, `locked_until`, `locked_by`: kolejka. Worker pobiera wiersze
   `queued` przez `FOR UPDATE SKIP LOCKED`, ustawia `sending` z lease i dopiero po commicie woła
-  operatora. Wygasły lease oznacza `unknown`, a nie ponowną wysyłkę.
+  operatora. Przed każdym wysłaniem worker odnawia lease wierszy, które jeszcze czekają w jego
+  porcji, a wiersza, który stracił, nie wysyła. Wygasły lease oznacza `unknown`, a nie ponowną
+  wysyłkę. Wiersz do odbiorcy, który w międzyczasie zrezygnował z kanału, kończy jako `failed`
+  z kodem `opted_out` (nie jest ponawiany).
 - `send_solo`: SMS idzie sam, a nie w paczce z innymi adresatami. Ustawiane po trwałym błędzie
   całej paczki, żeby błąd jednego numeru nie blokował reszty.
 - `provider_message_id`: SMSPlanet zwraca jeden identyfikator na paczkę, dlatego unikalny klucz
@@ -119,7 +127,9 @@ a odpowiedzi trafiają jednoznacznie do nich.
 - `kind`: `status` (raport doręczenia), `inbound_sms`, `inbound_email`.
 - `dedup_key`: unikalny w ramach `(provider, kind)`; operatorzy dostarczają webhooki co najmniej
   raz, więc powtórka nic nie zmienia.
-- `payload`: surowe żądanie (NULL po retencji).
+- `payload`: surowe żądanie; czyszczone (NULL) po udanym przetworzeniu, bo treść jest już
+  w wątku, a surowy e-mail mógłby zawierać załączniki. Zostaje `dedup_key`, więc powtórka
+  nadal jest rozpoznawana.
 - `state`: `pending → done`, albo `retry` (np. raport doręczenia przyszedł przed zapisem
   identyfikatora wiadomości) i po wyczerpaniu prób `dead`. Administrator może przetworzyć
   zdarzenie `dead` ponownie.
