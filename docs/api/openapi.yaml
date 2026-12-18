@@ -19,10 +19,14 @@ tags:
   - name: admin        # domena D
   - name: auth         # domena D
   - name: senders      # domeny C i D (ADR-0021)
+  - name: conversations # komunikacja dwustronna: skrzynka, watki, odpowiedzi
   - name: webhooks     # domena C
     description: |
-      Raporty doreczen od operatorow. Poza prefiksem /api, bez cookie sesji: SMSAPI uwierzytelnia
-      tokenem, SendGrid podpisem ECDSA. Bez skonfigurowanego tokenu albo klucza trasa odpowiada 404.
+      Raporty doreczen i odpowiedzi odbiorcow od operatorow. Poza prefiksem /api, bez cookie
+      sesji: SMSPlanet podpisuje raporty HMAC, SendGrid podpisem ECDSA, przekazania odpowiedzi
+      (SMS 2WAY, Inbound Parse) maja sekretny token w sciezce. Bez skonfigurowanego klucza albo
+      tokenu trasa odpowiada 404. Kazde zdarzenie jest najpierw zapisywane (provider_events),
+      a przetwarzane w tle z ponowieniami - operator dostaje 200 OK od razu po zapisie.
 
 # Kazdy endpoint wymaga zalogowania (cookie sesji), o ile nie ma "security: []".
 # Ktora rola moze co: backend/internal/iam/policy.go (ADR-0010). Brak sesji -> 401
@@ -41,90 +45,73 @@ paths:
       responses:
         "200": { description: OK }
 
-  /providers/sms/dlr:
+  /providers/sms/smsplanet/status:
     servers:
       - url: http://localhost:8080
-    get:
-      tags: [webhooks]
-      summary: Raport doreczenia SMSAPI (callback DLR)
-      description: |
-        Parametry SMSAPI w query; kilka raportow w jednym zadaniu to wartosci rozdzielone
-        przecinkami. Token z ustawienia SMSAPI_DLR_TOKEN (panel albo .env) w ?token=,
-        porownywany w czasie stalym. Statusy: DELIVERED -> delivered; UNDELIVERED, EXPIRED,
-        REJECTED, FAILED -> failed; SENT, ACCEPTED -> sent.
-      security: []
-      parameters:
-        - $ref: "#/components/parameters/DlrToken"
-        - $ref: "#/components/parameters/DlrMsgId"
-        - $ref: "#/components/parameters/DlrStatus"
-        - $ref: "#/components/parameters/DlrStatusName"
-        - $ref: "#/components/parameters/DlrDoneDate"
-      responses:
-        "200": { $ref: "#/components/responses/DlrAck" }
-        "400": { description: Brak wymaganych pol albo nieznany status }
-        "401": { description: Brak tokenu albo zly token }
-        "404": { description: Token DLR nie jest skonfigurowany }
-        "500": { description: Nie udalo sie zapisac raportow; SMSAPI ponowi callback }
     post:
       tags: [webhooks]
-      summary: Raport doreczenia SMSAPI (callback DLR, formularz)
+      summary: Powiadomienia SMSPlanet o statusie SMS-a
       description: |
-        Te same pola co w wariancie GET, jako application/x-www-form-urlencoded. Token moze byc
-        w ?token= albo w polu formularza token. Tresc do 1 MiB.
+        Tresc podpisana HMAC-SHA256 (base64) kluczem z ustawienia smsplanet_webhook_key, podpis
+        w naglowku Signature, liczony z surowych bajtow tresci. Zdarzenie jest tylko zapisywane
+        (tabela provider_events) i przetwarzane w tle z ponowieniami; powtorzone identyczne
+        powiadomienie nie jest zapisywane drugi raz. Tresc do 2 MiB.
       security: []
+      parameters:
+        - in: header
+          name: Signature
+          required: true
+          schema: { type: string }
       requestBody:
+        required: true
         content:
-          application/x-www-form-urlencoded:
-            schema: { $ref: "#/components/schemas/SmsapiDlrForm" }
+          application/json:
+            schema: { type: object, additionalProperties: true }
       responses:
-        "200": { $ref: "#/components/responses/DlrAck" }
-        "400": { description: Brak wymaganych pol albo nieznany status }
-        "401": { description: Brak tokenu albo zly token }
-        "404": { description: Token DLR nie jest skonfigurowany }
-        "413": { description: Tresc wieksza niz 1 MiB }
-        "500": { description: Nie udalo sie zapisac raportow; SMSAPI ponowi callback }
+        "200": { $ref: "#/components/responses/WebhookAck" }
+        "401": { description: Brak albo zly podpis }
+        "404": { description: Klucz podpisu nie jest skonfigurowany }
+        "413": { description: Tresc wieksza niz 2 MiB }
+        "503": { description: Nie udalo sie zapisac zdarzenia; operator ponowi wysylke }
 
-  /providers/sms/dlr/{token}:
+  /providers/sms/smsplanet/inbound/{token}:
     servers:
       - url: http://localhost:8080
     parameters:
       - in: path
         name: token
         required: true
-        description: Token DLR w sciezce zamiast w ?token=
+        description: Sekret z ustawienia smsplanet_inbound_token; zly token -> 404
         schema: { type: string }
     get:
       tags: [webhooks]
-      summary: Raport doreczenia SMSAPI (token w sciezce)
+      summary: Odpowiedz SMS na numer 2WAY (przekazanie SMSPlanet, pola w query)
+      description: |
+        Bramka przekazuje SMS-y przychodzace na numer 2WAY. Zapytanie jest zapisywane w calosci
+        i rozpoznawane w tle (numer nadawcy, tresc, czas); nierozpoznawalne trafia do zdarzen
+        martwych w panelu (GET /admin/inbound-events). Tresc do 64 KiB.
       security: []
-      parameters:
-        - $ref: "#/components/parameters/DlrMsgId"
-        - $ref: "#/components/parameters/DlrStatus"
-        - $ref: "#/components/parameters/DlrStatusName"
-        - $ref: "#/components/parameters/DlrDoneDate"
       responses:
-        "200": { $ref: "#/components/responses/DlrAck" }
-        "400": { description: Brak wymaganych pol albo nieznany status }
-        "401": { description: Zly token }
-        "404": { description: Token DLR nie jest skonfigurowany }
-        "500": { description: Nie udalo sie zapisac raportow; SMSAPI ponowi callback }
+        "200": { $ref: "#/components/responses/WebhookAck" }
+        "404": { description: Zly token albo przekazywanie wylaczone }
+        "503": { description: Nie udalo sie zapisac zdarzenia }
     post:
       tags: [webhooks]
-      summary: Raport doreczenia SMSAPI (token w sciezce, formularz)
+      summary: Odpowiedz SMS na numer 2WAY (formularz albo JSON)
       security: []
       requestBody:
         content:
           application/x-www-form-urlencoded:
-            schema: { $ref: "#/components/schemas/SmsapiDlrForm" }
+            schema: { type: object, additionalProperties: true }
+          application/json:
+            schema: { type: object, additionalProperties: true }
       responses:
-        "200": { $ref: "#/components/responses/DlrAck" }
-        "400": { description: Brak wymaganych pol albo nieznany status }
-        "401": { description: Zly token }
-        "404": { description: Token DLR nie jest skonfigurowany }
-        "413": { description: Tresc wieksza niz 1 MiB }
-        "500": { description: Nie udalo sie zapisac raportow; SMSAPI ponowi callback }
+        "200": { $ref: "#/components/responses/WebhookAck" }
+        "404": { description: Zly token albo przekazywanie wylaczone }
+        "413": { description: Tresc wieksza niz 64 KiB }
+        "503": { description: Nie udalo sie zapisac zdarzenia }
 
-  /providers/email/events:
+  /providers/email/sendgrid/events:
     servers:
       - url: http://localhost:8080
     post:
@@ -132,8 +119,8 @@ paths:
       summary: Zdarzenia SendGrid (Signed Event Webhook)
       description: |
         Tablica zdarzen SendGrid (delivered, bounce, dropped...). Podpis ECDSA SHA-256 sprawdzany
-        kluczem publicznym z ustawienia SENDGRID_WEBHOOK_PUBLIC_KEY; zdarzenia starsze niz
-        5 minut sa odrzucane. Tresc do 2 MiB.
+        kluczem publicznym z ustawienia SENDGRID_WEBHOOK_PUBLIC_KEY. Zdarzenia sa zapisywane
+        i przetwarzane w tle. Tresc do 2 MiB. Stary adres /providers/email/events dziala tak samo.
       security: []
       parameters:
         - in: header
@@ -152,19 +139,66 @@ paths:
               type: array
               items: { type: object, additionalProperties: true }
       responses:
-        "200":
-          description: Zdarzenia zapisane
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  status: { type: string, enum: [ok] }
-        "400": { description: Tresc nie jest poprawna paczka zdarzen SendGrid }
+        "200": { $ref: "#/components/responses/WebhookAck" }
         "401": { description: Brak albo zly podpis }
         "404": { description: Klucz weryfikacji webhooka nie jest skonfigurowany }
         "413": { description: Tresc wieksza niz 2 MiB }
-        "500": { description: Nie udalo sie zapisac raportow; SendGrid ponowi wysylke }
+        "503": { description: Nie udalo sie zapisac zdarzen; SendGrid ponowi wysylke }
+
+  /providers/email/events:
+    servers:
+      - url: http://localhost:8080
+    post:
+      tags: [webhooks]
+      summary: Zdarzenia SendGrid - adres z wersji 1.x (jak /providers/email/sendgrid/events)
+      deprecated: true
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { type: object, additionalProperties: true }
+      responses:
+        "200": { $ref: "#/components/responses/WebhookAck" }
+        "401": { description: Brak albo zly podpis }
+        "404": { description: Klucz weryfikacji webhooka nie jest skonfigurowany }
+
+  /providers/email/sendgrid/inbound/{token}:
+    servers:
+      - url: http://localhost:8080
+    parameters:
+      - in: path
+        name: token
+        required: true
+        description: Sekret z ustawienia inbound_email_token; zly token -> 404
+        schema: { type: string }
+    post:
+      tags: [webhooks]
+      summary: Odpowiedz e-mail (SendGrid Inbound Parse, tryb "raw")
+      description: |
+        Rekord MX domeny odpowiedzi (inbound_email_domain) wskazuje SendGrid; Inbound Parse
+        przekazuje tu cala wiadomosc MIME (pole email) oraz spam_score. Wiadomosc jest
+        zapisywana (powtorzenie z tym samym Message-ID nie jest zapisywane drugi raz)
+        i w tle przypisywana do watku: token z adresu r+<token>@domena, potem
+        In-Reply-To/References, potem adres nadawcy w oknie reply_window_days. Spam powyzej
+        inbound_spam_threshold i automatyczne odpowiedzi sa pomijane. Tresc do 10 MiB.
+      security: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                email:      { type: string, description: Surowa wiadomosc MIME }
+                spam_score: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/WebhookAck" }
+        "404": { description: Zly token albo odbior odpowiedzi wylaczony }
+        "413": { description: Tresc wieksza niz 10 MiB }
+        "503": { description: Nie udalo sie zapisac wiadomosci; SendGrid ponowi wysylke }
 
   /recipients:
     get:
@@ -795,6 +829,167 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorBody" }
         "503": { $ref: "#/components/responses/Error" }
 
+  /conversations:
+    get:
+      tags: [conversations]
+      summary: Skrzynka - watki z odbiorcami (stronicowana)
+      description: |
+        Jeden watek na odbiorce i wlasciciela (nauczyciela). Wysylajacy widzi tylko swoje watki
+        (owner ignorowany poza "me"); administrator moze wybrac owner=unassigned albo all.
+        Domyslnie lista pomija watki, w ktorych nikt jeszcze nie odpowiedzial (quiet=true je
+        pokazuje) oraz archiwum (state=archived). Od najnowszej wiadomosci. Adres nieznanego
+        nadawcy (unknownAddress) widzi tylko administrator.
+      parameters:
+        - in: query
+          name: owner
+          schema: { type: string, enum: [me, unassigned, all], default: me }
+        - in: query
+          name: state
+          schema: { $ref: "#/components/schemas/ConversationState" }
+        - { in: query, name: unread, schema: { type: boolean, default: false } }
+        - { in: query, name: quiet,  schema: { type: boolean, default: false } }
+        - { in: query, name: q,      description: "Szukaj po imieniu i nazwisku (administrator takze po adresie nieznanego nadawcy)", schema: { type: string } }
+        - { in: query, name: limit,  schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationPage" }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /conversations/unread-count:
+    get:
+      tags: [conversations]
+      summary: Liczba nieprzeczytanych watkow (licznik w menu)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count]
+                properties:
+                  count: { type: integer }
+
+  /conversations/settings:
+    get:
+      tags: [conversations]
+      summary: Ustawienia odpowiedzi potrzebne kreatorowi wiadomosci
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReplySettings" }
+
+  /conversations/{id}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [conversations]
+      summary: Watek z wiadomosciami (od najstarszej)
+      description: Wlasciciel albo administrator; ktos inny dostaje 404.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationThread" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [conversations]
+      summary: Zamyka, otwiera, archiwizuje albo przekazuje watek
+      description: |
+        ownerId zmienia tylko administrator ("" = nieprzypisany); przekazanie trafia do dziennika
+        zdarzen (conversation_reassigned). Gdy odbiorca ma juz watek z nowym wlascicielem -> 409
+        conflict.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConversationChange" }
+      responses:
+        "200":
+          description: Watek po zmianie
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationSummary" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /conversations/{id}/read:
+    post:
+      tags: [conversations]
+      summary: Oznacza watek jako przeczytany przez zalogowanego uzytkownika
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: OK }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /conversations/{id}/messages:
+    post:
+      tags: [conversations]
+      summary: Odpowiedz 1:1 w watku
+      description: |
+        Tresc wysylana bajt w bajt (bez skracania i bez szablonu), temat dotyczy tylko e-maila.
+        Bez channels backend wybiera kanal, ktorym odbiorca ostatnio odpisal; gdy nie odpisal,
+        wszystkie dzialajace kanaly (e-mail i SMS). Kanal, z ktorego odbiorca sie wypisal -> 422 opted_out; brak dzialajacego
+        kanalu -> 422 no_channel. Idempotency-Key jak w POST /batches: powtorzenie z ta sama
+        trescia zwraca istniejaca wiadomosc (200).
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReplyRequest" }
+      responses:
+        "201":
+          description: Odpowiedz zapisana i zakolejkowana
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessage" }
+        "200":
+          description: Powtorzone zadanie - istniejaca odpowiedz, nic nie wyslano ponownie
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationMessage" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /recipients/{id}/opt-out:
+    patch:
+      tags: [conversations]
+      summary: Zapisuje albo zdejmuje rezygnacje odbiorcy z kanalu (tylko administrator)
+      description: |
+        Np. rodzic poprosil telefonicznie albo wyslal STOP przez pomylke. Zmiana trafia do
+        dziennika zdarzen (recipient_opt_out). Odbiorca wypisany z kanalu nie dostaje nim
+        kolejnych wysylek ani odpowiedzi.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OptOutChange" }
+      responses:
+        "204": { description: OK }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
   /auth/login:
     post:
       tags: [auth]
@@ -1248,7 +1443,7 @@ paths:
         Tylko podane klucze sie zmieniaja; null usuwa wartosc z panelu (wraca .env albo domyslna).
         Przed zapisem backend buduje operatorow z nowej konfiguracji - gdy sie nie da (np. sendgrid
         bez klucza), nic nie jest zapisane: 400 invalid_input z polem "config".
-        Zmiana, po ktorej wiadomosci wychodza na zewnatrz (DRY_RUN off i sendgrid, smsapi albo
+        Zmiana, po ktorej wiadomosci wychodza na zewnatrz (DRY_RUN off i sendgrid, smsplanet albo
         SMTP na hoscie innym niz lokalny - localhost, adres petli zwrotnej, mailpit), a przedtem nie
         wychodzily, wymaga confirmLiveSending=true, inaczej 409 confirmation_required.
         Przy DRY_RUN_LOCK=true na serwerze wylaczenie DRY_RUN daje 409 dry_run_locked.
@@ -1301,9 +1496,9 @@ paths:
   /admin/providers/sms/profile:
     get:
       tags: [admin]
-      summary: Stan konta i saldo punktow operatora SMS (SMSAPI)
+      summary: Stan konta i saldo operatora SMS (SMSPlanet)
       description: |
-        Pobiera aktualny profil i saldo punktow bezposrednio z SMSAPI (GET https://api.smsapi.pl/profile).
+        Pobiera saldo konta bezposrednio z SMSPlanet.
         W srodowisku testowym (fake) zwraca atrape salda. W trybie DRY_RUN dla zewnetrznego operatora zwraca 501
         not_supported, by nie wykonywac polaczen do operatora (CLAUDE.md niezmiennik 5). Wymaga roli administratora.
       responses:
@@ -1333,6 +1528,101 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+
+  /admin/inbound-events:
+    get:
+      tags: [admin]
+      summary: Zdarzenia od operatorow (raporty i odpowiedzi) i ich przetwarzanie
+      description: |
+        Bez tresci zdarzen (moga zawierac dane osobowe) - tylko stan, liczba prob i sklasyfikowany
+        blad. retryCount i deadCount licza wszystkie zdarzenia w tych stanach.
+      parameters:
+        - in: query
+          name: state
+          schema: { type: string, enum: [pending, retry, done, dead] }
+        - { in: query, name: limit,  schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InboundEventPage" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /admin/inbound-events/{id}/reprocess:
+    post:
+      tags: [admin]
+      summary: Przetwarza ponownie zdarzenie martwe albo czekajace na ponowienie
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "204": { description: Zdarzenie wrocilo do kolejki }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /admin/simulate/inbound:
+    post:
+      tags: [admin]
+      summary: Symuluje odpowiedz odbiorcy (tylko przy DRY_RUN)
+      description: |
+        Do pokazow i testow bez operatora: zapisuje zdarzenie tak, jakby przyszlo od bramki SMS
+        albo z Inbound Parse, i przetwarza je ta sama sciezka. Z conversationId nadawca i adresat
+        sa brane z watku; bez niego trzeba podac from (i to dla e-maila: adres odpowiedzi
+        r+<token>@domena). Przy wylaczonym DRY_RUN endpoint odpowiada 404 - symulowana
+        odpowiedz moglaby wyzwolic prawdziwe powiadomienia e-mail.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SimulatedAnswer" }
+      responses:
+        "202":
+          description: Zdarzenie zapisane, przetwarzanie w tle
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [eventId]
+                properties:
+                  eventId: { type: integer, format: int64 }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /admin/channel-pauses:
+    get:
+      tags: [admin]
+      summary: Wstrzymane kanaly wysylki
+      description: |
+        Kanal jest wstrzymywany, gdy operator odrzuca konfiguracje (zly klucz, nieznany nadawca):
+        wiadomosci czekaja w kolejce (queued), zamiast padac jedna po drugiej.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/ChannelPause" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /admin/channel-pauses/{channel}/resume:
+    post:
+      tags: [admin]
+      summary: Wznawia wstrzymany kanal (po poprawieniu ustawien)
+      parameters:
+        - { in: path, name: channel, required: true, schema: { $ref: "#/components/schemas/Channel" } }
+      responses:
+        "204": { description: Wznowiono; wysylka rusza od razu }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
   /stats/sms:
     get:
       tags: [admin]
@@ -1410,46 +1700,7 @@ components:
       name: dys_session
       description: Token sesji z POST /auth/login (ADR-0010)
 
-  parameters:
-    DlrToken:
-      in: query
-      name: token
-      description: Token DLR (wymagany, gdy nie ma go w sciezce)
-      schema: { type: string }
-    DlrMsgId:
-      in: query
-      name: MsgId
-      required: true
-      description: ID wiadomosci u SMSAPI; kilka rozdzielonych przecinkami
-      schema: { type: string }
-    DlrStatus:
-      in: query
-      name: status
-      description: Status SMSAPI (kod albo nazwa); tyle wartosci co MsgId. Wymagany status albo status_name.
-      schema: { type: string }
-    DlrStatusName:
-      in: query
-      name: status_name
-      description: Nazwa statusu SMSAPI (np. DELIVERED)
-      schema: { type: string }
-    DlrDoneDate:
-      in: query
-      name: donedate
-      description: Czas zmiany statusu (Unix); tyle wartosci co MsgId
-      schema: { type: string }
-
   schemas:
-    SmsapiDlrForm:
-      type: object
-      required: [MsgId]
-      description: Wymagany status albo status_name.
-      properties:
-        token: { type: string }
-        MsgId: { type: string }
-        status: { type: string }
-        status_name: { type: string }
-        donedate: { type: string }
-
     Role:
       type: string
       enum: [admin, sender]
@@ -1543,11 +1794,11 @@ components:
           type: object
           required: [provider, senderName, testMode, credentialsSet, reportsWebhook, pricePerPartMilli]
           properties:
-            provider:          { type: string, description: "fake albo smsapi" }
+            provider:          { type: string, description: "fake albo smsplanet" }
             senderName:        { type: string }
             testMode:          { type: boolean }
             credentialsSet:    { type: boolean }
-            reportsWebhook:    { type: boolean, description: "Czy raporty doreczen SMSAPI sa wlaczone" }
+            reportsWebhook:    { type: boolean, description: "Czy ustawiony jest klucz podpisu raportow SMSPlanet" }
             pricePerPartMilli: { type: integer, format: int64 }
 
     SenderIdentity:
@@ -1598,7 +1849,11 @@ components:
           enum: [dry_run, email_provider, email_from, smtp_host, smtp_port, smtp_username, smtp_password,
                  sendgrid_api_key, sendgrid_sandbox, sendgrid_region, sendgrid_webhook_public_key,
                  sendgrid_sender_address, sendgrid_sender_city, sendgrid_sender_zip, sendgrid_sender_country,
-                 sms_provider, sms_api_key, sms_sender_name, sms_test_mode, sms_price_per_part_pln, smsapi_dlr_token,
+                 sms_provider, smsplanet_api_token, smsplanet_base_url, smsplanet_webhook_key, smsplanet_inbound_token,
+                 sms_two_way_number, sms_sender_name, sms_test_mode, sms_price_per_part_pln, sms_chunk_size,
+                 app_url, allow_replies_default, reply_routing_default, notify_on_reply_default,
+                 inbound_email_domain, inbound_email_token, inbound_spam_threshold, reply_window_days,
+                 sms_reply_window_days, sms_ambiguous_reply, sms_optout_keywords, admin_reassign_on_reply,
                  notion_token, notion_database_id, notion_data_source_id, notion_property_map,
                  email_reply_to, email_sender_default, sms_max_parts]
           description: |
@@ -1609,8 +1864,21 @@ components:
             ADR-0021: email_reply_to - adres odpowiedzi dla wysylek ze wspolnego adresu (puste:
             odpowiedzi ida na EMAIL_FROM); email_sender_default - own (domyslnie adres autora, gdy
             operator go przyjmie) albo shared (zawsze EMAIL_FROM). sms_max_parts - limit czesci jednego
-            SMS-a w SMSAPI (0 = ustawienie konta).
-        group:   { type: string, enum: [general, email, sms, notion] }
+            SMS-a; dluzsza wiadomosc jest odrzucana przed wysylka (0 = bez limitu).
+            SMS (2.0): sms_two_way_number - numer 2WAY, z ktorego wychodza SMS-y z mozliwoscia
+            odpowiedzi (pusty: bez odpowiedzi SMS, nadawca to sms_sender_name); smsplanet_webhook_key -
+            klucz podpisu raportow; smsplanet_inbound_token - sekret w adresie przekazywania odpowiedzi;
+            sms_chunk_size - numerow w jednym zadaniu do bramki.
+            Grupa replies: allow_replies_default (domyslny stan pola w kreatorze), reply_routing_default
+            (app_only | app_and_mailbox | mailbox_only), notify_on_reply_default (none | notice |
+            full_copy), inbound_email_domain (domena z MX na SendGrid Inbound Parse; pusta: odpowiedzi
+            e-mail ida prosto do skrzynki nadawcy), inbound_email_token, inbound_spam_threshold
+            (0 = nie odrzucaj), reply_window_days i sms_reply_window_days (okno dopasowania odpowiedzi
+            po adresie lub numerze), sms_ambiguous_reply (last_sender | admin_queue),
+            sms_optout_keywords (slowa rezygnacji, np. STOP,NIE,REZYGNUJE), admin_reassign_on_reply.
+            Ustawienia osoby (users) i skrzynki nadawcy (sender addresses) nadpisuja routing i
+            powiadomienia; kampania moze nadpisac allowReplies i replyRouting.
+        group:   { type: string, enum: [general, email, sms, replies, notion] }
         kind:    { type: string, enum: [text, bool, enum, secret, price, port, address, int] }
         options: { type: array, items: { type: string }, description: "Dla kind=enum" }
         value:   { type: string, nullable: true, description: "null dla sekretow; bool jako \"true\"/\"false\"" }
@@ -1636,15 +1904,15 @@ components:
         points:
           type: number
           format: double
-          description: Liczba dostepnych punktow na koncie SMSAPI
+          description: Saldo konta operatora SMS (SMSPlanet - w PLN)
           example: 125.5
         name:
           type: string
-          description: Nazwa uzytkownika/konta w SMSAPI
+          description: Nazwa uzytkownika/konta u operatora SMS
           example: DoYouSend Sandbox
         userType:
           type: string
-          description: Typ uzytkownika w SMSAPI (np. developer, client)
+          description: Typ konta u operatora SMS
           example: developer
 
     EmailProfile:
@@ -1979,6 +2247,9 @@ components:
             - sender_missing          # POST /users/{id}/sender/resend: operator jej nie zna (409)
             - sender_rejected         # POST /users/{id}/sender: operator odrzucil; message = jego tekst, mozna pokazac (422)
             - no_failed_deliveries # POST /batches/{id}/retry: wsad nie ma nieudanych dostaw do ponowienia (409)
+            - conflict             # PATCH /conversations/{id}: odbiorca ma juz watek z tym wlascicielem (409)
+            - no_channel           # POST /conversations/{id}/messages: odbiorca nie ma zadnego dzialajacego kanalu (422)
+            - opted_out            # POST /conversations/{id}/messages: odbiorca wypisal sie z wybranego kanalu (422)
             - internal
         message: { type: string, description: "Szczegol diagnostyczny po angielsku, nie do wyswietlania wprost" }
         fields:
@@ -2077,18 +2348,20 @@ components:
 
     BatchStatus:
       type: string
-      enum: [draft, scheduled, running, done, done_with_errors, cancelled]
+      enum: [running, done, done_with_errors]
       description: |
         running = sa dostawy pending albo sending; done = wszystko wyslane; done_with_errors = co
-        najmniej jedna dostawa failed albo odbiorca bez zadnego kanalu. draft, scheduled, cancelled
-        sa w schemacie bazy, ale API ich nie nadaje - poza zakresem MVP (ADR-0015).
+        najmniej jedna dostawa failed albo odbiorca bez zadnego kanalu. Stany draft, scheduled
+        i cancelled z wersji 1.x zniknely ze schematu bazy w 2.0.
 
     DeliveryStatus:
       type: string
       enum: [pending, sending, sent, delivered, failed]
       description: |
-        Zmienia sie tylko do przodu. sending po zakonczeniu wysylki = wynik nieznany (przerwane
-        w trakcie wywolania operatora); rozstrzyga go raport doreczenia, nie ponowna wysylka.
+        Zmienia sie tylko do przodu. Historia wsadow zachowuje statusy z wersji 1.x: dostawa
+        czekajaca w kolejce (queued w bazie) jest pokazywana jako pending, a wynik nieznany
+        (unknown w bazie - przerwane w trakcie wywolania operatora) jako failed z bledem
+        "unclassified: ..."; rozstrzyga go raport doreczenia, nie ponowna wysylka.
 
     BatchRequest:
       type: object
@@ -2105,6 +2378,13 @@ components:
         senderId:
           type: string
           description: 'ID opcji z GET /me/senders ("shared", "own" albo UUID skrzynki); brak = defaultId. Dotyczy tylko e-maila (ADR-0021).'
+        allowReplies:
+          type: boolean
+          description: "Czy odbiorcy moga odpowiedziec; brak = allow_replies_default. SMS z odpowiedziami wychodzi z numeru 2WAY zamiast nazwy nadawcy."
+        replyRouting:
+          type: string
+          enum: [app_only, app_and_mailbox, mailbox_only]
+          description: "Nadpisuje, dokad trafiaja odpowiedzi na te wysylke; brak = ustawienie skrzynki nadawcy, osoby albo globalne"
 
     RetryRequest:
       type: object
@@ -2283,10 +2563,15 @@ components:
         respectPreferences: { type: boolean, description: "Wysylka szla wedle preferencji odbiorcow; channels byly droga zapasowa" }
         from:
           description: "Nadawca e-maila uzyty we wsadzie (ADR-0021); null dla wsadow sprzed migracji 0011"
+          type: object
           nullable: true
           allOf: [{ $ref: "#/components/schemas/EmailAddress" }]
         retryCount:  { type: integer, description: "Ile razy ponowiono nieudane wiadomosci" }
         lastRetryAt: { type: string, format: date-time, nullable: true }
+        allowReplies: { type: boolean, description: "Polityka odpowiedzi zamrozona w chwili wysylki" }
+        replyRouting: { type: string, enum: [app_only, app_and_mailbox, mailbox_only] }
+        smsTwoWay:    { type: boolean, description: "SMS-y wyszly z numeru 2WAY (mozna na nie odpisac)" }
+        replyCount:   { type: integer, description: "Ile odpowiedzi odbiorcow przyszlo na te wysylke" }
 
     BatchPage:
       type: object
@@ -2331,6 +2616,7 @@ components:
       required: [recipientId, firstName, lastName, partial, unreachable, deliveries]
       properties:
         recipientId: { type: string, format: uuid }
+        conversationId: { type: string, format: uuid, description: "Watek tej osoby w skrzynce autora wsadu" }
         firstName:   { type: string }
         lastName:    { type: string }
         renderedBody:
@@ -2358,8 +2644,175 @@ components:
           description: 'Krotki sklasyfikowany powod ostatniej nieudanej proby, np. "permanent: invalid recipient"; nigdy surowa odpowiedz operatora. Zostaje do udanej wysylki.'
         simulated:
           type: boolean
-          description: "true, gdy wiadomosc do nikogo nie trafila: DRY_RUN, testowa bramka SMS albo tryb testowy SMSAPI. Pominiete = false."
+          description: "true, gdy wiadomosc do nikogo nie trafila: DRY_RUN, testowa bramka SMS albo tryb testowy SMSPlanet. Pominiete = false."
         updatedAt: { type: string, format: date-time }
+
+    ConversationState:
+      type: string
+      enum: [open, closed, archived]
+      description: Nowa odpowiedz odbiorcy otwiera zamkniety albo zarchiwizowany watek.
+
+    ConversationSummary:
+      type: object
+      required: [id, recipientName, state, autoAssigned, lastMessageAt, lastInboundAt, lastPreview, lastDirection, unread,
+                 canEmail, canSms, emailOptedOut, smsOptedOut]
+      properties:
+        id:            { type: string, format: uuid }
+        recipientId:   { type: string, format: uuid, description: "Brak, gdy nadawca jest nieznany albo odbiorce usunieto" }
+        recipientName: { type: string }
+        recipientType: { $ref: "#/components/schemas/RecipientType" }
+        ownerId:       { type: string, format: uuid, description: "Brak = watek nieprzypisany (kolejka administratora)" }
+        ownerName:     { type: string }
+        state:         { $ref: "#/components/schemas/ConversationState" }
+        unknownAddress:
+          type: string
+          description: Numer albo adres nieznanego nadawcy; tylko dla administratora
+        autoAssigned:  { type: boolean, description: "Przypisany automatycznie (np. niejednoznaczna odpowiedz SMS)" }
+        lastMessageAt: { type: string, format: date-time }
+        lastInboundAt: { type: string, format: date-time, nullable: true }
+        lastPreview:   { type: string }
+        lastDirection: { type: string, enum: [out, in] }
+        lastInboundChannel: { $ref: "#/components/schemas/Channel" }
+        unread:        { type: boolean, description: "Odpowiedz nowsza niz ostatnie przeczytanie przez zalogowanego" }
+        canEmail:      { type: boolean }
+        canSms:        { type: boolean }
+        emailOptedOut: { type: boolean }
+        smsOptedOut:   { type: boolean }
+
+    ConversationPage:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ConversationSummary" }
+        total: { type: integer }
+
+    ConversationThread:
+      allOf:
+        - { $ref: "#/components/schemas/ConversationSummary" }
+        - type: object
+          required: [messages]
+          properties:
+            messages:
+              type: array
+              description: Od najstarszej
+              items: { $ref: "#/components/schemas/ConversationMessage" }
+
+    ConversationMessage:
+      type: object
+      required: [id, direction, kind, body, createdAt]
+      properties:
+        id:         { type: string, format: uuid }
+        direction:  { type: string, enum: [out, in] }
+        kind:       { type: string, enum: [campaign, reply, inbound], description: "campaign = wysylka zbiorcza, reply = odpowiedz z aplikacji, inbound = odpowiedz odbiorcy" }
+        campaignId: { type: string, format: uuid }
+        authorId:   { type: string, format: uuid }
+        authorName: { type: string }
+        channel:    { $ref: "#/components/schemas/Channel" }
+        subject:    { type: string }
+        body:       { type: string, description: "Tresc w calosci (dla odpowiedzi e-mail - z cytatem)" }
+        bodyStripped: { type: string, description: "Odpowiedz e-mail bez cytowanej poprzedniej wiadomosci, gdy dalo sie ja odciac" }
+        attachments:
+          type: array
+          description: Tylko metadane; zalaczniki nie sa przechowywane
+          items:
+            type: object
+            required: [name, type, size]
+            properties:
+              name: { type: string }
+              type: { type: string }
+              size: { type: integer }
+        deliveries:
+          type: array
+          description: Wiadomosci wychodzace - stan w kazdym kanale
+          items:
+            type: object
+            required: [channel, status]
+            properties:
+              channel:   { $ref: "#/components/schemas/Channel" }
+              status:    { type: string, enum: [queued, sending, sent, delivered, failed, unknown] }
+              error:     { type: string }
+              simulated: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        redacted:  { type: boolean, description: "Tresc usunieta z bazy (retencja albo prosba o usuniecie danych)" }
+
+    ConversationChange:
+      type: object
+      properties:
+        state:   { $ref: "#/components/schemas/ConversationState" }
+        ownerId: { type: string, description: "UUID uzytkownika albo \"\" (nieprzypisany); tylko administrator" }
+
+    ReplyRequest:
+      type: object
+      required: [body]
+      properties:
+        subject:  { type: string, description: "Temat e-maila; pusty = Re: temat ostatniej wiadomosci" }
+        body:     { type: string, description: "Niepusta; wysylana bajt w bajt w kazdym kanale" }
+        channels:
+          type: array
+          items: { $ref: "#/components/schemas/Channel" }
+
+    ReplySettings:
+      type: object
+      required: [allowRepliesDefault, emailReplies, smsReplies]
+      properties:
+        allowRepliesDefault: { type: boolean, description: "Domyslny stan pola \"Odbiorcy moga odpowiedziec\" w kreatorze" }
+        emailReplies:        { type: boolean, description: "Odpowiedzi e-mail trafiaja do aplikacji (ustawiona domena odpowiedzi)" }
+        smsReplies:          { type: boolean, description: "Ustawiony numer 2WAY - SMS z odpowiedziami wychodza z niego" }
+
+    OptOutChange:
+      type: object
+      required: [channel, optedOut]
+      properties:
+        channel:  { $ref: "#/components/schemas/Channel" }
+        optedOut: { type: boolean }
+
+    SimulatedAnswer:
+      type: object
+      required: [channel, text]
+      properties:
+        conversationId: { type: string, format: uuid }
+        channel:        { $ref: "#/components/schemas/Channel" }
+        from:           { type: string, description: "Numer albo adres odbiorcy; zbedne z conversationId" }
+        to:             { type: string, description: "Numer 2WAY albo adres odpowiedzi; zbedne z conversationId" }
+        subject:        { type: string }
+        text:           { type: string }
+
+    InboundEvent:
+      type: object
+      required: [id, provider, kind, receivedAt, payloadSize, state, attempts, processedAt]
+      properties:
+        id:          { type: integer, format: int64 }
+        provider:    { type: string, enum: [smsplanet, sendgrid, simulator] }
+        kind:        { type: string, enum: [status, inbound_sms, inbound_email] }
+        receivedAt:  { type: string, format: date-time }
+        payloadSize: { type: integer }
+        state:       { type: string, enum: [pending, retry, done, dead] }
+        attempts:    { type: integer }
+        lastError:   { type: string, description: "Sklasyfikowany powod ostatniej nieudanej proby, bez danych osobowych" }
+        resultRef:   { type: string, description: "Wynik przetworzenia, np. ID wiadomosci w watku albo \"ignored: spam\"" }
+        processedAt: { type: string, format: date-time, nullable: true }
+
+    InboundEventPage:
+      type: object
+      required: [items, total, retryCount, deadCount]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/InboundEvent" }
+        total:      { type: integer }
+        retryCount: { type: integer }
+        deadCount:  { type: integer }
+
+    ChannelPause:
+      type: object
+      required: [channel, provider, reasonCode, pausedAt]
+      properties:
+        channel:    { $ref: "#/components/schemas/Channel" }
+        provider:   { type: string }
+        reasonCode: { type: string, description: "Np. credentials, sender, funds" }
+        pausedAt:   { type: string, format: date-time }
 
     ImportFile:
       type: object
@@ -2492,7 +2945,7 @@ components:
         ceny w ustawieniach nie zmienia kosztow minionych wysylek.
         plannedCostMilli to koszt zaplanowany (wszystkie czesci SMS).
         billedCostMilli to koszt faktycznie rozliczonych SMS-ow przez bramke (przekazanych do operatora: sent + delivered oraz failed z nadanym provider_message_id; nie obejmuje bledow odrzuconych przed przyjeciem do sieci).
-        Wysylki symulowane (DRY_RUN, operator fake, tryb testowy SMSAPI) sa liczone osobno
+        Wysylki symulowane (DRY_RUN, operator fake, tryb testowy SMSPlanet) sa liczone osobno
         (simulatedMessages, simulatedParts) i nigdy nie wchodza do kosztu rozliczonego ani doreczonego.
       required:
         - pricePerPartMilli
@@ -2558,7 +3011,7 @@ components:
           description: Liczba czesci wiadomosci w trakcie przetwarzania
         simulatedMessages:
           type: integer
-          description: Wiadomosci "wyslane" bez operatora (DRY_RUN, fake, tryb testowy SMSAPI)
+          description: Wiadomosci "wyslane" bez operatora (DRY_RUN, fake, tryb testowy SMSPlanet)
         simulatedParts:
           type: integer
           description: Czesci tych wiadomosci
@@ -2591,8 +3044,8 @@ components:
           description: Liczba wiadomosci e-mail w trakcie przetwarzania (pending, sending)
 
   responses:
-    DlrAck:
-      description: Raporty zapisane; SMSAPI wymaga dokladnie tej odpowiedzi
+    WebhookAck:
+      description: Zdarzenie zapisane (albo juz bylo zapisane); przetwarzanie w tle
       content:
         text/plain:
           schema: { type: string, enum: [OK] }

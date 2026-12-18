@@ -81,7 +81,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) {
 	c, ok := h.o.Caller(r.Context())
 	if !ok {
-		httpx.Error(w, http.StatusUnauthorized, httpx.ErrorBody{Code: "unauthorized", Message: "sign in first"})
+		httpx.Error(w, http.StatusUnauthorized, httpx.ErrorBody{Code: "unauthenticated", Message: "sign in first"})
 	}
 	return c, ok
 }
