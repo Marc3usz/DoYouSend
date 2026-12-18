@@ -172,7 +172,7 @@ func TestSendTransportFailures(t *testing.T) {
 	})
 	t.Run("timeout after connecting is unknown", func(t *testing.T) {
 		release := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 		t.Cleanup(func() { close(release); srv.Close() })
 		c, _ := New(Config{BaseURL: srv.URL, Token: "t", HTTPClient: &http.Client{Timeout: 200 * time.Millisecond}})
 		_, err := c.Send(context.Background(), SendRequest{From: twoW, Text: "x", To: []string{numA}})
@@ -182,7 +182,7 @@ func TestSendTransportFailures(t *testing.T) {
 	})
 	t.Run("management call timeout is transient", func(t *testing.T) {
 		release := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 		t.Cleanup(func() { close(release); srv.Close() })
 		c, _ := New(Config{BaseURL: srv.URL, Token: "t", HTTPClient: &http.Client{Timeout: 200 * time.Millisecond}})
 		_, err := c.Balance(context.Background())
@@ -193,7 +193,7 @@ func TestSendTransportFailures(t *testing.T) {
 }
 
 func TestSendValidation(t *testing.T) {
-	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) { t.Error("request sent") })
+	c := newTestClient(t, func(http.ResponseWriter, *http.Request) { t.Error("request sent") })
 	for name, r := range map[string]SendRequest{
 		"no from":       {Text: "x", To: []string{numA}},
 		"no text":       {From: twoW, To: []string{numA}},

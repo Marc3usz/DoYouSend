@@ -66,7 +66,7 @@ func charsetReader(charset string, r io.Reader) (io.Reader, error) {
 func ParseEmail(raw []byte) (Email, error) {
 	msg, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
-		return Email{}, fmt.Errorf("%w: %v", ErrMalformedEmail, err)
+		return Email{}, fmt.Errorf("%w: %w", ErrMalformedEmail, err)
 	}
 	h := msg.Header
 	e := Email{
@@ -95,7 +95,7 @@ func ParseEmail(raw []byte) (Email, error) {
 	var plain, html string
 	parts := 0
 	if err := walk(textproto(h), msg.Body, &plain, &html, &e.Attachments, &parts); err != nil {
-		return Email{}, fmt.Errorf("%w: %v", ErrMalformedEmail, err)
+		return Email{}, fmt.Errorf("%w: %w", ErrMalformedEmail, err)
 	}
 	e.Text = plain
 	if strings.TrimSpace(e.Text) == "" && html != "" {

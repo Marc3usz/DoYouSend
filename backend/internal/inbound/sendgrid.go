@@ -93,11 +93,11 @@ func ParseSendGridInbound(contentType string, body []byte) (SendGridInbound, err
 			break
 		}
 		if err != nil {
-			return SendGridInbound{}, fmt.Errorf("%w: %v", ErrMalformedEmail, err)
+			return SendGridInbound{}, fmt.Errorf("%w: %w", ErrMalformedEmail, err)
 		}
 		data, err := io.ReadAll(io.LimitReader(p, 12<<20))
 		if err != nil {
-			return SendGridInbound{}, fmt.Errorf("%w: %v", ErrMalformedEmail, err)
+			return SendGridInbound{}, fmt.Errorf("%w: %w", ErrMalformedEmail, err)
 		}
 		name := p.FormName()
 		if name == "email" {

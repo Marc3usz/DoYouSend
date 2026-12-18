@@ -55,8 +55,8 @@ type SendRequest struct {
 	// Text is sent byte for byte. The client never sets clear_polish, which would
 	// replace Polish letters and break the rule that SMS and e-mail bodies match.
 	Text string
-	// To holds the recipients. The gateway accepts 600111222, 48600111222 and
-	// +48600111222, and silently skips invalid numbers and duplicates.
+	// To holds the recipients. The gateway accepts 500100101, 48500100101 and
+	// +48500100101, and silently skips invalid numbers and duplicates.
 	To []string
 	// Test asks the gateway to validate the request without sending (test=1).
 	Test bool

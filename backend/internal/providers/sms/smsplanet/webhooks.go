@@ -109,7 +109,7 @@ func VerifySignature(body []byte, header, key string) bool {
 type Notification struct {
 	MessageID MessageID
 	From      string
-	// To is E.164 (the gateway sends national numbers such as 600700800).
+	// To is E.164 (the gateway sends national numbers such as 500100102).
 	To          string
 	Delivered   bool
 	Parts       int
@@ -216,18 +216,15 @@ func stripTrailingCommas(b []byte) []byte {
 	return out
 }
 
-// NormalizeMSISDN turns a number in any of the gateway's formats (600111222,
-// 48600111222, +48600111222, with spaces or dashes) into E.164. A 9-digit
+// NormalizeMSISDN turns a number in any of the gateway's formats (500100101,
+// 48500100101, +48500100101, with spaces or dashes) into E.164. A 9-digit
 // number is Polish. Anything that is not digits is returned trimmed, unchanged.
 func NormalizeMSISDN(s string) string {
 	s = strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(strings.TrimSpace(s))
 	if s == "" {
 		return ""
 	}
-	digits := strings.TrimPrefix(s, "+")
-	if strings.HasPrefix(digits, "00") {
-		digits = digits[2:]
-	}
+	digits := strings.TrimPrefix(strings.TrimPrefix(s, "+"), "00")
 	for _, r := range digits {
 		if r < '0' || r > '9' {
 			return s
@@ -243,7 +240,7 @@ func NormalizeMSISDN(s string) string {
 	}
 }
 
-// NationalNumber is the inverse for Polish numbers: +48600111222 -> 600111222.
+// NationalNumber is the inverse for Polish numbers: +48500100101 -> 500100101.
 // Other numbers lose only the plus sign. The mock uses it to mimic the gateway.
 func NationalNumber(e164 string) string {
 	if strings.HasPrefix(e164, "+48") && len(e164) == 12 {

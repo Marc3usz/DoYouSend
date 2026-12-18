@@ -428,7 +428,7 @@ func (s *Server) sendReport(m *Message, i int) {
 }
 
 func (s *Server) handlePartsCount(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprint(w, messaging.MeasureSMS(r.URL.Query().Get("content")).Parts)
+	_, _ = fmt.Fprint(w, messaging.MeasureSMS(r.URL.Query().Get("content")).Parts)
 }
 
 func (s *Server) handleBalance(w http.ResponseWriter, _ *http.Request) {

@@ -11,15 +11,15 @@ import (
 type Class int
 
 const (
-	// ClassTransient: nothing was sent; the same call may be retried later.
+	// ClassTransient means nothing was sent; the same call may be retried later.
 	ClassTransient Class = iota + 1
-	// ClassPermanent: the request is wrong for this content or these recipients;
+	// ClassPermanent means the request is wrong for this content or these recipients;
 	// retrying it unchanged will fail again.
 	ClassPermanent
-	// ClassUnknown: the gateway may have accepted the message. Retrying risks a
+	// ClassUnknown means the gateway may have accepted the message. Retrying risks a
 	// duplicate SMS, so only a person may decide.
 	ClassUnknown
-	// ClassConfig: the account or its configuration is wrong (token, sender,
+	// ClassConfig means the account or its configuration is wrong (token, sender,
 	// funds, IP allowlist). Every further call fails the same way until an
 	// administrator fixes it, so the whole channel should pause.
 	ClassConfig

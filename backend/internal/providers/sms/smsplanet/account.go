@@ -14,6 +14,7 @@ import (
 // Product selects which sender fields SenderFields lists.
 type Product string
 
+// Products of the SMSPlanet account.
 const (
 	ProductSMS  Product = "SMS"  // approved alphanumeric sender names
 	Product2WAY Product = "2WAY" // numbers that can receive replies

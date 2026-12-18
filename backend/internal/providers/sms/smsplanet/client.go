@@ -139,7 +139,7 @@ func (c *Client) do(ctx context.Context, op, method, path string, form url.Value
 		}
 		return nil, &Error{Op: op, Class: ClassUnknown, Reason: ReasonTransport, Err: err}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 

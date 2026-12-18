@@ -65,7 +65,7 @@ func TestMessageInfo(t *testing.T) {
 	})
 
 	t.Run("several ids, sections in order", func(t *testing.T) {
-		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, infoReply(t, one+"\n\n"+two))
 		})
 		got, err := c.MessageInfo(context.Background(), []MessageID{"77", "B-5-78"})
@@ -78,7 +78,7 @@ func TestMessageInfo(t *testing.T) {
 	})
 
 	t.Run("section count mismatch is ambiguous", func(t *testing.T) {
-		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, infoReply(t, one))
 		})
 		_, err := c.MessageInfo(context.Background(), []MessageID{"77", "78"})
@@ -89,7 +89,7 @@ func TestMessageInfo(t *testing.T) {
 	})
 
 	t.Run("no table", func(t *testing.T) {
-		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, infoReply(t, "coś innego"))
 		})
 		if _, err := c.MessageInfo(context.Background(), []MessageID{"77"}); err == nil {

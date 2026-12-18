@@ -152,7 +152,7 @@ func (p *Providers) EmailProfiler() email.Profiler {
 	if p == nil || p.Email == nil {
 		return nil
 	}
-	var inner providers.EmailSender = p.Email
+	inner := p.Email
 	if p.dryRun {
 		u, ok := p.Email.(interface{ Unwrap() providers.EmailSender })
 		if !ok {

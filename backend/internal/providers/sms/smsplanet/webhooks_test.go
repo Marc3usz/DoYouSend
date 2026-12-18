@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,15 +56,15 @@ func TestParseNotification(t *testing.T) {
 	}{
 		{
 			name: "documented example",
-			body: docBody,
-			want: Notification{MessageID: "1234567", From: "AUTO HANDEL", To: "+48600700800", Delivered: true, Parts: 1,
+			body: strings.Replace(docBody, `"to":"600700800"`, `"to":"500100102"`, 1),
+			want: Notification{MessageID: "1234567", From: "AUTO HANDEL", To: "+48500100102", Delivered: true, Parts: 1,
 				SentAt:      time.Date(2024, 5, 24, 11, 45, 24, 0, warsaw),
 				DeliveredAt: time.Date(2024, 5, 24, 11, 45, 30, 0, warsaw)},
 		},
 		{
 			name: "documented example with trailing comma",
-			body: `{"notification":{"messageId":"1234567","from":"AUTO HANDEL","delivered":"true","to":"600700800","deliveryDate":"24-05-2024 11:45:30",}}`,
-			want: Notification{MessageID: "1234567", From: "AUTO HANDEL", To: "+48600700800", Delivered: true,
+			body: `{"notification":{"messageId":"1234567","from":"AUTO HANDEL","delivered":"true","to":"500100102","deliveryDate":"24-05-2024 11:45:30",}}`,
+			want: Notification{MessageID: "1234567", From: "AUTO HANDEL", To: "+48500100102", Delivered: true,
 				DeliveredAt: time.Date(2024, 5, 24, 11, 45, 30, 0, warsaw)},
 		},
 		{
@@ -74,9 +75,9 @@ func TestParseNotification(t *testing.T) {
 		{"comma inside a string survives", `{"notification":{"messageId":"1","to":"500100101","from":"A,}"}}`,
 			Notification{MessageID: "1", To: "+48500100101", From: "A,}"}, false},
 		{"missing to", `{"notification":{"messageId":"1"}}`, Notification{}, true},
-		{"missing messageId", `{"notification":{"to":"600700800"}}`, Notification{}, true},
+		{"missing messageId", `{"notification":{"to":"500100102"}}`, Notification{}, true},
 		{"not json", `delivered`, Notification{}, true},
-		{"no envelope", `{"messageId":"1","to":"600700800"}`, Notification{}, true},
+		{"no envelope", `{"messageId":"1","to":"500100102"}`, Notification{}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -101,11 +102,11 @@ func TestParseNotification(t *testing.T) {
 
 func TestNormalizeMSISDN(t *testing.T) {
 	for in, want := range map[string]string{
-		"600700800":       "+48600700800",
-		"48600700800":     "+48600700800",
-		"+48600700800":    "+48600700800",
-		"+48 600-700-800": "+48600700800",
-		"0048600700800":   "+48600700800",
+		"500100102":       "+48500100102",
+		"48500100102":     "+48500100102",
+		"+48500100102":    "+48500100102",
+		"+48 500-100-102": "+48500100102",
+		"0048500100102":   "+48500100102",
 		"+4915112345678":  "+4915112345678",
 		"":                "",
 		"AUTO HANDEL":     "AUTOHANDEL",
@@ -114,7 +115,7 @@ func TestNormalizeMSISDN(t *testing.T) {
 			t.Errorf("NormalizeMSISDN(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if got := NationalNumber("+48600700800"); got != "600700800" {
+	if got := NationalNumber("+48500100102"); got != "500100102" {
 		t.Errorf("NationalNumber = %q", got)
 	}
 	if got := NationalNumber("+4915112345678"); got != "4915112345678" {
