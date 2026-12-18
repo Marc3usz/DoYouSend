@@ -62,6 +62,9 @@ func (s BatchStatus) Finished() bool {
 const (
 	codeRender  = "render"
 	codeTooLong = "too_long"
+	// codeOptedOut: the recipient opted out of the channel after the campaign
+	// was queued (outbox.PGStore.Claim); sending again would ignore that.
+	codeOptedOut = "opted_out"
 )
 
 // Failure reasons shown in the history (frontend historia/format.ts).
@@ -87,7 +90,7 @@ func RetryClassOf(d Delivery) RetryClass {
 		return RetryUncertain
 	case d.Status != StatusFailed:
 		return RetryNot
-	case d.ErrorCode == codeRender || d.ErrorCode == codeTooLong:
+	case d.ErrorCode == codeRender || d.ErrorCode == codeTooLong || d.ErrorCode == codeOptedOut:
 		return RetryNot
 	case d.ErrorClass == providers.ClassUnknown:
 		return RetryUncertain

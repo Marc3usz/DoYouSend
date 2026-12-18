@@ -36,6 +36,20 @@ func (s *PGStore) Receive(ctx context.Context, in Inbound, p ReceivePolicy) (Rec
 
 func receive(ctx context.Context, tx pgx.Tx, in Inbound, p ReceivePolicy) (ReceiveResult, error) {
 	var res ReceiveResult
+	if in.EventID != 0 {
+		// The same event processed again (its "done" was not recorded): what it
+		// made is there already, nothing is stored or sent twice.
+		var kind string
+		err := tx.QueryRow(ctx, `SELECT id::text, conversation_id::text, kind FROM messages WHERE provider_event_id = $1`,
+			in.EventID).Scan(&res.MessageID, &res.ConversationID, &kind)
+		if err == nil {
+			res.Duplicate, res.StaffReply = true, kind == "reply"
+			return res, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return res, err
+		}
+	}
 	if in.Channel == providers.ChannelEmail && in.RFCMessageID != "" {
 		err := tx.QueryRow(ctx, `SELECT id::text, conversation_id::text FROM messages
 			WHERE direction = 'in' AND rfc_message_id = $1`, in.RFCMessageID).Scan(&res.MessageID, &res.ConversationID)
@@ -60,7 +74,17 @@ func receive(ctx context.Context, tx pgx.Tx, in Inbound, p ReceivePolicy) (Recei
 				return res, err
 			}
 			if staff != "" {
-				return staffReply(ctx, tx, in, p, tokenConv, staff, admin)
+				c, err := loadContact(ctx, tx, tokenConv)
+				if err != nil {
+					return res, err
+				}
+				// Only the owner (or an administrator) answers a copy on the
+				// recipient's behalf. Another staff member writing to the thread
+				// address, e.g. a teacher who is also a parent, is an answer like
+				// any other and must not be lost.
+				if c.owner == staff || admin {
+					return staffReply(ctx, tx, in, p, tokenConv, staff, admin)
+				}
 			}
 		}
 	}
@@ -91,11 +115,11 @@ func receive(ctx context.Context, tx pgx.Tx, in Inbound, p ReceivePolicy) (Recei
 	}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO messages (conversation_id, direction, kind, channel, subject, body, body_stripped,
-		                      rfc_message_id, in_reply_to, attachments, created_at)
-		VALUES ($1, 'in', 'inbound', $2, $3, $4, $5, $6, $7, $8, $9)
+		                      rfc_message_id, in_reply_to, attachments, created_at, provider_event_id)
+		VALUES ($1, 'in', 'inbound', $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING id::text`,
 		convID, string(in.Channel), nullable(in.Subject), in.Body, nullable(in.BodyStripped),
-		nullable(in.RFCMessageID), nullable(in.InReplyTo), atts, at).Scan(&res.MessageID)
+		nullable(in.RFCMessageID), nullable(in.InReplyTo), atts, at, eventRef(in.EventID)).Scan(&res.MessageID)
 	if err != nil {
 		return res, fmt.Errorf("insert answer: %w", err)
 	}
@@ -178,8 +202,10 @@ func staffReply(ctx context.Context, tx pgx.Tx, in Inbound, p ReceivePolicy, con
 		body = in.Body
 	}
 	msg, _, err := reply(ctx, tx, ReplyInput{
-		ConversationID: convID, AuthorID: staff, AuthorIsAdmin: admin,
-		Subject: in.Subject, Body: body, Defaults: p.Defaults,
+		// No subject: the reply takes "Re:" the recipient's last subject, not
+		// the internal one of the copy the staff member answered.
+		ConversationID: convID, AuthorID: staff, AuthorIsAdmin: admin, EventID: in.EventID,
+		Body: body, Defaults: p.Defaults,
 	})
 	if err != nil {
 		return ReceiveResult{}, err
@@ -452,7 +478,7 @@ func notifyOwner(ctx context.Context, tx pgx.Tx, convID string, in Inbound, c co
 	}
 	from := p.Defaults.EmailFrom
 	nd := outbox.NewDelivery{
-		MessageID: msgID, Channel: providers.ChannelEmail, Provider: p.Defaults.EmailProvider,
+		MessageID: msgID, Channel: providers.ChannelEmail, Provider: p.Defaults.EmailProvider, DryRun: p.Defaults.DryRun,
 		To: ownerEmail, From: formatAddress(from), Parts: 1,
 		RFCMessageID: "<m-" + msgID + "@" + messageDomain(p.Defaults.ReplyDomain, from.Email) + ">",
 	}

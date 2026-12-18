@@ -286,3 +286,80 @@ func TestIsOptOut(t *testing.T) {
 		}
 	}
 }
+
+func (w world) event(t *testing.T, kind string) int64 {
+	t.Helper()
+	var id int64
+	if err := w.pool.QueryRow(context.Background(), `INSERT INTO provider_events (provider, kind, dedup_key, payload, payload_size)
+		VALUES ('test', $1, gen_random_uuid()::text, '', 0) RETURNING id`, kind).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// The processor may handle one event twice (its "done" was not recorded): the
+// answer, the staff reply and what they queue exist once.
+func TestSameEventIsReceivedOnce(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	w.campaign(t, w.teacher)
+	p := w.policy()
+
+	sms := conversations.Inbound{Channel: providers.ChannelSMS, From: w.parent.Phone, To: twoWay, Body: "Będę", EventID: w.event(t, "inbound_sms")}
+	first, err := w.conv.Receive(ctx, sms, p)
+	if err != nil || first.Duplicate {
+		t.Fatalf("Receive() = %+v, %v", first, err)
+	}
+	again, err := w.conv.Receive(ctx, sms, p)
+	if err != nil || !again.Duplicate || again.MessageID != first.MessageID {
+		t.Fatalf("repeated Receive() = %+v, %v; want the same message, duplicate", again, err)
+	}
+
+	staff := conversations.Inbound{Channel: providers.ChannelEmail, From: "nauczyciel@szkola.example.test",
+		Recipients: []string{"r+" + token(t, w, first.ConversationID) + "@" + replyDomain}, Subject: "Odpowiedź od Jan Kowalski (SMS)",
+		Body: "Dziękuję.", BodyStripped: "Dziękuję.", Authenticated: true, EventID: w.event(t, "inbound_email")}
+	r1, err := w.conv.Receive(ctx, staff, p)
+	if err != nil || !r1.StaffReply {
+		t.Fatalf("Receive(staff) = %+v, %v", r1, err)
+	}
+	r2, err := w.conv.Receive(ctx, staff, p)
+	if err != nil || !r2.Duplicate || !r2.StaffReply || r2.MessageID != r1.MessageID {
+		t.Fatalf("repeated Receive(staff) = %+v, %v", r2, err)
+	}
+	var replies, deliveries int
+	var subject string
+	if err := w.pool.QueryRow(ctx, `SELECT count(DISTINCT m.id), count(d.id), coalesce(max(m.subject), '') FROM messages m
+		LEFT JOIN deliveries d ON d.message_id = m.id WHERE m.kind = 'reply'`).Scan(&replies, &deliveries, &subject); err != nil {
+		t.Fatal(err)
+	}
+	if replies != 1 || deliveries != 1 {
+		t.Errorf("replies = %d with %d deliveries, want 1 and 1", replies, deliveries)
+	}
+	if strings.Contains(subject, "Odpowiedź od") {
+		t.Errorf("reply subject %q leaks the internal copy's subject", subject)
+	}
+}
+
+// A staff member who does not own the thread (a teacher who is also a parent)
+// writing to its reply address is an answer, not a reply on the owner's behalf.
+func TestOtherStaffWritingToThreadIsAnAnswer(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	w.campaign(t, w.teacher)
+	p := w.policy()
+	var conv string
+	if err := w.pool.QueryRow(ctx, `SELECT id::text FROM conversations WHERE owner_user_id = $1`, w.teacher).Scan(&conv); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.conv.Receive(ctx, conversations.Inbound{Channel: providers.ChannelEmail, From: "wychowawca@szkola.example.test",
+		Recipients: []string{"r+" + token(t, w, conv) + "@" + replyDomain}, Body: "Pytanie o wycieczkę.",
+		BodyStripped: "Pytanie o wycieczkę.", RFCMessageID: "<o1@example.test>"}, p)
+	if err != nil || res.StaffReply || res.ConversationID != conv {
+		t.Fatalf("Receive() = %+v, %v; want an answer in the thread", res, err)
+	}
+	var dir string
+	_ = w.pool.QueryRow(ctx, `SELECT direction FROM messages WHERE id = $1`, res.MessageID).Scan(&dir)
+	if dir != "in" {
+		t.Errorf("message direction = %q, want in", dir)
+	}
+}

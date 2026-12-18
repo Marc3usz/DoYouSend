@@ -133,6 +133,8 @@ type SendDefaults struct {
 	// SMSFrom is the default 2WAY number or sender name.
 	SMSFrom                    string
 	EmailProvider, SMSProvider string
+	// DryRun pins simulation on the deliveries enqueued with these defaults.
+	DryRun bool
 	// ReassignOnAdminReply moves a thread to an administrator who replies in it.
 	ReassignOnAdminReply bool
 }
@@ -143,8 +145,11 @@ type ReplyInput struct {
 	AuthorID       string
 	AuthorIsAdmin  bool
 	IdempotencyKey string
-	Subject        string
-	Body           string
+	// EventID links a reply a staff member sent from their mailbox to the
+	// provider event it came in (see Inbound.EventID).
+	EventID int64
+	Subject string
+	Body    string
 	// Channels empty means the channel of the latest answer, or every channel
 	// the recipient can be reached on.
 	Channels []providers.Channel
@@ -168,8 +173,11 @@ type Inbound struct {
 	References   []string
 	ReceivedAt   time.Time
 	Attachments  []Attachment
-	// Authenticated: the e-mail passed SPF or DKIM.
+	// Authenticated: the e-mail passed SPF or DKIM aligned with From.
 	Authenticated bool
+	// EventID is the stored provider event the answer came in; processing the
+	// same event again finds the message it made instead of making another.
+	EventID int64
 }
 
 // ReceivePolicy are the settings that steer correlation and notifications.

@@ -447,3 +447,163 @@ func TestParallelChannelFinishesCompleteTheCampaign(t *testing.T) {
 		t.Errorf("campaign = %s (finished %v), want done", got.Status, got.FinishedAt)
 	}
 }
+
+// A campaign queued under DRY_RUN stays simulated when real providers are in
+// effect by the time its rows go out (CLAUDE.md rule 3).
+func TestDryRunPinnedOnQueuedRows(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	b := f.create(t, []providers.Channel{providers.ChannelEmail, providers.ChannelSMS}, campaigns.ReplyPolicy{DryRun: true})
+	mail, text := &fakeEmail{}, &scriptedSMS{}
+	drain(t, outbox.New(f.queue, senders{mail, text}, outbox.Config{}, nil))
+	if len(mail.sent) != 0 || len(text.batches) != 0 {
+		t.Fatalf("real providers got %d e-mails and %d SMS batches, want none", len(mail.sent), len(text.batches))
+	}
+	var simulated, total int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE simulated AND status = 'sent'), count(*) FROM deliveries`).
+		Scan(&simulated, &total); err != nil {
+		t.Fatal(err)
+	}
+	if simulated != 4 || total != 4 {
+		t.Errorf("simulated sent = %d of %d, want 4 of 4", simulated, total)
+	}
+	if got, _ := f.store.Batch(ctx, b.ID); got.Status != campaigns.BatchDone {
+		t.Errorf("campaign = %s, want done", got.Status)
+	}
+}
+
+// A STOP that arrives while the campaign waits in the queue (or before a retry)
+// is respected: that channel is not sent, the other one is.
+func TestOptOutWhileQueuedAndOnRetry(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	b := f.create(t, []providers.Channel{providers.ChannelEmail, providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	if _, err := f.pool.Exec(ctx, `UPDATE recipients SET sms_opted_out_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	mail, text := &fakeEmail{}, &scriptedSMS{}
+	w := outbox.New(f.queue, senders{mail, text}, outbox.Config{}, nil)
+	drain(t, w)
+	if len(text.batches) != 0 || len(mail.sent) != 1 {
+		t.Fatalf("sent %d SMS batches and %d e-mails, want 0 and 1", len(text.batches), len(mail.sent))
+	}
+	got, _ := f.store.Batch(ctx, b.ID)
+	for _, d := range got.Plan.Recipients[0].Deliveries {
+		if d.Channel == providers.ChannelSMS && (d.Status != campaigns.StatusFailed || d.ErrorCode != "opted_out") {
+			t.Errorf("sms delivery = %s %s, want failed opted_out", d.Status, d.ErrorCode)
+		}
+	}
+	if r, u := got.Plan.RetryCounts(); r != 0 || u != 0 {
+		t.Errorf("RetryCounts() = %d, %d; an opted-out channel is not retryable", r, u)
+	}
+	if _, err := f.store.RequeueFailed(ctx, b.ID, true); !errors.Is(err, campaigns.ErrNoFailedDeliveries) {
+		t.Errorf("RequeueFailed() error = %v, want ErrNoFailedDeliveries", err)
+	}
+}
+
+// A retry starts the attempt count over and skips a channel opted out since.
+func TestRetryResetsAttemptsAndSkipsOptedOut(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	b := f.create(t, []providers.Channel{providers.ChannelEmail, providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	down := errors.New("down")
+	mail := &fakeEmail{fail: func(string) error { return providers.PermanentError(down) }}
+	text := &scriptedSMS{fail: func(providers.SMSBatch) error { return providers.PermanentError(down) }}
+	w := outbox.New(f.queue, senders{mail, text}, outbox.Config{}, nil)
+	drain(t, w)
+	if _, err := f.pool.Exec(ctx, `UPDATE deliveries SET attempts = 7; UPDATE recipients SET sms_opted_out_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.RequeueFailed(ctx, b.ID, false); err != nil {
+		t.Fatalf("RequeueFailed() error = %v", err)
+	}
+	var emailAttempts int
+	var smsStatus string
+	if err := f.pool.QueryRow(ctx, `SELECT
+		(SELECT attempts FROM deliveries WHERE channel = 'email'),
+		(SELECT status::text FROM deliveries WHERE channel = 'sms')`).Scan(&emailAttempts, &smsStatus); err != nil {
+		t.Fatal(err)
+	}
+	if emailAttempts != 0 || smsStatus != "failed" {
+		t.Errorf("after retry e-mail attempts = %d, sms = %s; want 0 and still failed", emailAttempts, smsStatus)
+	}
+}
+
+// One sender the operator refuses fails its own rows; the channel keeps going.
+func TestUnverifiedSenderDoesNotPauseTheChannel(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	f.create(t, []providers.Channel{providers.ChannelEmail}, campaigns.ReplyPolicy{})
+	mail := &fakeEmail{fail: func(string) error {
+		return providers.PermanentError(fmt.Errorf("%w: 403", providers.ErrSenderNotVerified))
+	}}
+	drain(t, outbox.New(f.queue, senders{mail, &scriptedSMS{}}, outbox.Config{}, nil))
+	if pauses, _ := f.queue.Pauses(ctx); len(pauses) != 0 {
+		t.Errorf("Pauses() = %+v, want none", pauses)
+	}
+	var failed int
+	_ = f.pool.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE status = 'failed' AND error_code = 'sender'`).Scan(&failed)
+	if failed != 2 {
+		t.Errorf("failed with code sender = %d, want 2", failed)
+	}
+}
+
+// Discard lifts a pause and fails what waited, so new messages can go out.
+func TestDiscardPausedChannel(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	b := f.create(t, []providers.Channel{providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	text := &scriptedSMS{fail: func(providers.SMSBatch) error {
+		return providers.Classified(providers.ClassConfig, "smsplanet_sender", errors.New("103"))
+	}}
+	drain(t, outbox.New(f.queue, senders{&fakeEmail{}, text}, outbox.Config{}, nil))
+	if paused, n, err := f.queue.Discard(ctx, providers.ChannelEmail); paused || n != 0 || err != nil {
+		t.Errorf("Discard(email) = %v, %d, %v; want not paused", paused, n, err)
+	}
+	paused, n, err := f.queue.Discard(ctx, providers.ChannelSMS)
+	if !paused || n != 2 || err != nil {
+		t.Fatalf("Discard(sms) = %v, %d, %v; want paused, 2 failed", paused, n, err)
+	}
+	if pauses, _ := f.queue.Pauses(ctx); len(pauses) != 0 {
+		t.Errorf("Pauses() after discard = %+v", pauses)
+	}
+	got, _ := f.store.Batch(ctx, b.ID)
+	if got.Status != campaigns.BatchDoneWithErrors {
+		t.Errorf("campaign = %s, want done_with_errors", got.Status)
+	}
+	if r, _ := got.Plan.RetryCounts(); r != 2 {
+		t.Errorf("retryable after discard = %d, want 2", r)
+	}
+}
+
+// A row whose lease was taken away (the reaper made it unknown) is not sent by
+// the worker that lost it; Release puts untouched rows back.
+func TestLostLeaseIsNotSentAndReleaseRequeues(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	f.create(t, []providers.Channel{providers.ChannelEmail}, campaigns.ReplyPolicy{})
+	jobs, err := f.queue.Claim(ctx, providers.ChannelEmail, 10, time.Minute, "w1")
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("Claim() = %d, %v", len(jobs), err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE deliveries SET status = 'unknown', locked_until = NULL, locked_by = NULL
+		WHERE id = $1`, jobs[0].DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := f.queue.Renew(ctx, []string{jobs[0].DeliveryID, jobs[1].DeliveryID}, time.Minute, "w1")
+	if err != nil || len(kept) != 1 || kept[0] != jobs[1].DeliveryID {
+		t.Fatalf("Renew() = %v, %v; want only the second row", kept, err)
+	}
+	if kept, _ := f.queue.Renew(ctx, []string{jobs[1].DeliveryID}, time.Minute, "w2"); len(kept) != 0 {
+		t.Errorf("another worker renewed %v", kept)
+	}
+	if err := f.queue.Release(ctx, []string{jobs[1].DeliveryID}, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var attempts int
+	_ = f.pool.QueryRow(ctx, `SELECT status::text, attempts FROM deliveries WHERE id = $1`, jobs[1].DeliveryID).Scan(&status, &attempts)
+	if status != "queued" || attempts != 0 {
+		t.Errorf("released row = %s with %d attempts, want queued with 0", status, attempts)
+	}
+}

@@ -415,11 +415,11 @@ func reply(ctx context.Context, tx pgx.Tx, in ReplyInput) (Message, bool, error)
 	var msg Message
 	err = tx.QueryRow(ctx, `
 		INSERT INTO messages (conversation_id, direction, kind, author_user_id, subject, body, idempotency_key,
-		                      email_snapshot, phone_snapshot, in_reply_to)
-		VALUES ($1, 'out', 'reply', $2, $3, $4, $5, $6, $7, $8)
+		                      email_snapshot, phone_snapshot, in_reply_to, provider_event_id)
+		VALUES ($1, 'out', 'reply', $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id::text, created_at`,
 		in.ConversationID, in.AuthorID, nullable(subject), body, key,
-		nullable(c.email), nullable(c.phone), nullable(lastRFC)).Scan(&msg.ID, &msg.CreatedAt)
+		nullable(c.email), nullable(c.phone), nullable(lastRFC), eventRef(in.EventID)).Scan(&msg.ID, &msg.CreatedAt)
 	if err != nil {
 		return Message{}, false, fmt.Errorf("insert reply: %w", err)
 	}
@@ -431,7 +431,7 @@ func reply(ctx context.Context, tx pgx.Tx, in ReplyInput) (Message, bool, error)
 	}
 	var queue []outbox.NewDelivery
 	for _, ch := range channels {
-		nd := outbox.NewDelivery{MessageID: msg.ID, Channel: ch}
+		nd := outbox.NewDelivery{MessageID: msg.ID, Channel: ch, DryRun: in.Defaults.DryRun}
 		switch ch {
 		case providers.ChannelEmail:
 			nd.Provider, nd.To, nd.From = in.Defaults.EmailProvider, c.email, formatAddress(from)
@@ -586,4 +586,12 @@ func (s *PGStore) SimulationAddresses(ctx context.Context, convID string, ch pro
 		return *phone, d.SMSFrom, nil
 	}
 	return "", "", ErrNoChannel
+}
+
+// eventRef is a provider event ID for SQL: NULL when there is none.
+func eventRef(id int64) *int64 {
+	if id == 0 {
+		return nil
+	}
+	return &id
 }

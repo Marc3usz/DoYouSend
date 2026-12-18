@@ -90,9 +90,14 @@ func (s *PGStore) Claim(ctx context.Context, n int, lease time.Duration) ([]Even
 }
 
 // Done marks an event processed.
+//
+// The raw payload goes: what was needed is stored (the answer in its thread,
+// the status on its delivery), while the raw request may hold attachments and
+// numbers nobody needs any more. The dedup key stays, so a repeat is still
+// recognised.
 func (s *PGStore) Done(ctx context.Context, id int64, ref string) error {
 	return s.finish(ctx, `UPDATE provider_events SET state = 'done', result_ref = $2, last_error = NULL,
-		locked_until = NULL, processed_at = now() WHERE id = $1`, id, nullable(ref))
+		payload = NULL, locked_until = NULL, processed_at = now() WHERE id = $1`, id, nullable(ref))
 }
 
 // Retry schedules an event again; reason must hold no personal data.

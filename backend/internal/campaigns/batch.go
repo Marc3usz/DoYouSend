@@ -77,6 +77,10 @@ type ReplyPolicy struct {
 	SMSTwoWay bool
 	// EmailProvider and SMSProvider are pinned on every delivery.
 	EmailProvider, SMSProvider string
+	// DryRun pins simulation on every delivery: a campaign queued under
+	// DRY_RUN never reaches anyone, even if real sending is switched on before
+	// its rows go out.
+	DryRun bool
 	// TwoWayNumber and SenderName are the two candidates for SMSFrom; the
 	// service picks one once the campaign's own AllowReplies is known.
 	TwoWayNumber, SenderName string

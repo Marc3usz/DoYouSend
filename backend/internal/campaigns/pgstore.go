@@ -135,7 +135,7 @@ func (s *PGStore) storePlan(ctx context.Context, tx pgx.Tx, b *Batch) error {
 	for _, r := range b.Plan.Recipients {
 		msgID := msgByConv[r.ConversationID]
 		for _, d := range r.Deliveries {
-			nd := outbox.NewDelivery{MessageID: msgID, Channel: d.Channel, To: d.To, Parts: d.Parts}
+			nd := outbox.NewDelivery{MessageID: msgID, Channel: d.Channel, To: d.To, Parts: d.Parts, DryRun: b.Policy.DryRun}
 			if d.Status == StatusFailed {
 				nd.Failed = true
 				nd.Failure = providers.Failure{Class: d.ErrorClass, Code: d.ErrorCode, Detail: d.Error}
@@ -394,10 +394,12 @@ func (s *PGStore) RequeueFailed(ctx context.Context, id string, includeUncertain
 			return ErrBatchRunning
 		}
 		// The old provider ID goes: a late report about the previous try must not
-		// land on the new one. Parts already billed stay counted.
+		// land on the new one. Parts already billed stay counted. The attempt
+		// count starts over, so a retry gets its own transient retries. A channel
+		// the recipient opted out of since is not sent again.
 		tag, err := tx.Exec(ctx, `
 			UPDATE deliveries d SET status = 'queued', next_attempt_at = now(), provider_message_id = NULL,
-			       send_solo = false, simulated = false,
+			       send_solo = false, simulated = false, attempts = 0,
 			       billed_parts_before_retry = d.billed_parts_before_retry + coalesce(d.billed_parts, 0),
 			       billed_parts = NULL,
 			       to_address = CASE d.channel WHEN 'email' THEN coalesce(r.email, d.to_address)
@@ -406,8 +408,11 @@ func (s *PGStore) RequeueFailed(ctx context.Context, id string, includeUncertain
 			FROM messages m
 			JOIN conversations cv ON cv.id = m.conversation_id
 			LEFT JOIN recipients r ON r.id = cv.recipient_id
-			WHERE d.message_id = m.id AND m.campaign_id = $1 AND (
-			      (d.status = 'failed' AND coalesce(d.error_code, '') NOT IN ('render', 'too_long')
+			WHERE d.message_id = m.id AND m.campaign_id = $1
+			  AND NOT CASE WHEN d.channel = 'email' THEN r.email_opted_out_at IS NOT NULL
+			               ELSE r.sms_opted_out_at IS NOT NULL END IS TRUE
+			  AND (
+			      (d.status = 'failed' AND coalesce(d.error_code, '') NOT IN ('render', 'too_long', 'opted_out')
 			       AND coalesce(d.error_class::text, '') <> 'unknown')
 			   OR ($2 AND (d.status = 'unknown' OR (d.status = 'failed' AND d.error_class = 'unknown'))))`,
 			id, includeUncertain)

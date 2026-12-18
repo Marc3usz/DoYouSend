@@ -36,6 +36,7 @@ func Insert(ctx context.Context, tx pgx.Tx, rows []NewDelivery) error {
 		replyTo  = make([]*string, n)
 		rfc      = make([]*string, n)
 		parts    = make([]int32, n)
+		dryRun   = make([]bool, n)
 		class    = make([]*string, n)
 		code     = make([]*string, n)
 		detail   = make([]*string, n)
@@ -45,6 +46,7 @@ func Insert(ctx context.Context, tx pgx.Tx, rows []NewDelivery) error {
 		status[i] = string(providers.StatusQueued)
 		replyTo[i], rfc[i] = nullable(r.ReplyTo), nullable(r.RFCMessageID)
 		parts[i] = int32(max(r.Parts, 1))
+		dryRun[i] = r.DryRun
 		if r.Failed {
 			status[i] = string(providers.StatusFailed)
 			class[i], code[i], detail[i] = nullable(string(r.Failure.Class)), nullable(r.Failure.Code), nullable(r.Failure.Detail)
@@ -52,10 +54,10 @@ func Insert(ctx context.Context, tx pgx.Tx, rows []NewDelivery) error {
 	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO deliveries (message_id, channel, provider, status, to_address, from_address, reply_to,
-		                        rfc_message_id, parts, error_class, error_code, error_detail)
+		                        rfc_message_id, parts, error_class, error_code, error_detail, dry_run)
 		SELECT * FROM unnest($1::uuid[], $2::channel[], $3::text[], $4::delivery_status[], $5::text[], $6::text[],
-		                     $7::text[], $8::text[], $9::int[], $10::error_class[], $11::text[], $12::text[])`,
-		msg, channel, provider, status, to, from, replyTo, rfc, parts, class, code, detail)
+		                     $7::text[], $8::text[], $9::int[], $10::error_class[], $11::text[], $12::text[], $13::bool[])`,
+		msg, channel, provider, status, to, from, replyTo, rfc, parts, class, code, detail, dryRun)
 	if err != nil {
 		return fmt.Errorf("enqueue %d deliveries: %w", n, err)
 	}
@@ -69,45 +71,101 @@ func nullable(s string) *string {
 	return &s
 }
 
-// Claim implements Store.
+// Claim implements Store. Rows to a recipient who opted out of the channel
+// since they were enqueued (a STOP answer, an administrator) fail instead of
+// going out; copies and notices to staff are not theirs to opt out of.
 func (s *PGStore) Claim(ctx context.Context, channel providers.Channel, n int, lease time.Duration, worker string) ([]Job, error) {
-	rows, err := s.pool.Query(ctx, `
-		WITH picked AS (
-			SELECT d.id FROM deliveries d
+	var jobs []Job
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			UPDATE deliveries d SET status = 'failed', error_class = 'permanent', error_code = 'opted_out',
+			       error_detail = 'permanent: recipient opted out', updated_at = now()
+			FROM messages m, conversations cv, recipients r
 			WHERE d.channel = $1 AND d.status = 'queued' AND d.next_attempt_at <= now()
-			  AND NOT EXISTS (SELECT 1 FROM channel_pauses p WHERE p.channel = $1)
-			ORDER BY d.next_attempt_at, d.queued_at, d.id
-			FOR UPDATE OF d SKIP LOCKED
-			LIMIT $2
-		)
-		UPDATE deliveries d
-		SET status = 'sending', locked_until = now() + $3::interval, locked_by = $4,
-		    attempts = d.attempts + 1, updated_at = now()
-		FROM picked, messages m
-		WHERE d.id = picked.id AND m.id = d.message_id
-		RETURNING d.id, d.message_id, m.conversation_id, coalesce(m.campaign_id::text, ''),
-		          coalesce((SELECT c.recipient_id::text FROM conversations c WHERE c.id = m.conversation_id), ''),
-		          d.channel, d.provider, d.to_address, d.from_address, coalesce(d.reply_to, ''),
-		          coalesce(m.subject, ''), coalesce(m.body, ''), coalesce(d.rfc_message_id, ''),
-		          coalesce(m.in_reply_to, ''), d.attempts, d.send_solo, coalesce(d.parts, 1)`,
-		string(channel), n, lease.String(), worker)
-	if err != nil {
-		return nil, fmt.Errorf("claim %s deliveries: %w", channel, err)
-	}
-	jobs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Job, error) {
-		var j Job
-		var ch string
-		err := r.Scan(&j.DeliveryID, &j.MessageID, &j.ConversationID, &j.CampaignID, &j.RecipientID,
-			&ch, &j.Provider, &j.To, &j.From, &j.ReplyTo, &j.Subject, &j.Body, &j.RFCMessageID,
-			&j.InReplyTo, &j.Attempts, &j.SendSolo, &j.Parts)
-		j.Channel = providers.Channel(ch)
-		return j, err
+			  AND m.id = d.message_id AND m.kind IN ('campaign', 'reply')
+			  AND cv.id = m.conversation_id AND r.id = cv.recipient_id
+			  AND CASE WHEN d.channel = 'email' THEN r.email_opted_out_at IS NOT NULL
+			           ELSE r.sms_opted_out_at IS NOT NULL END
+			RETURNING coalesce(m.campaign_id::text, '')`, string(channel))
+		if err != nil {
+			return fmt.Errorf("skip opted-out: %w", err)
+		}
+		skipped, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("skip opted-out: %w", err)
+		}
+		if err := RefreshCampaigns(ctx, tx, compact(skipped)); err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, `
+			WITH picked AS (
+				SELECT d.id FROM deliveries d
+				WHERE d.channel = $1 AND d.status = 'queued' AND d.next_attempt_at <= now()
+				  AND NOT EXISTS (SELECT 1 FROM channel_pauses p WHERE p.channel = $1)
+				ORDER BY d.next_attempt_at, d.queued_at, d.id
+				FOR UPDATE OF d SKIP LOCKED
+				LIMIT $2
+			)
+			UPDATE deliveries d
+			SET status = 'sending', locked_until = now() + $3::interval, locked_by = $4,
+			    attempts = d.attempts + 1, updated_at = now()
+			FROM picked, messages m
+			WHERE d.id = picked.id AND m.id = d.message_id
+			RETURNING d.id, d.message_id, m.conversation_id, coalesce(m.campaign_id::text, ''),
+			          coalesce((SELECT c.recipient_id::text FROM conversations c WHERE c.id = m.conversation_id), ''),
+			          d.channel, d.provider, d.to_address, d.from_address, coalesce(d.reply_to, ''),
+			          coalesce(m.subject, ''), coalesce(m.body, ''), coalesce(d.rfc_message_id, ''),
+			          coalesce(m.in_reply_to, ''), d.attempts, d.send_solo, coalesce(d.parts, 1), d.dry_run`,
+			string(channel), n, lease.String(), worker)
+		if err != nil {
+			return err
+		}
+		jobs, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Job, error) {
+			var j Job
+			var ch string
+			err := r.Scan(&j.DeliveryID, &j.MessageID, &j.ConversationID, &j.CampaignID, &j.RecipientID,
+				&ch, &j.Provider, &j.To, &j.From, &j.ReplyTo, &j.Subject, &j.Body, &j.RFCMessageID,
+				&j.InReplyTo, &j.Attempts, &j.SendSolo, &j.Parts, &j.DryRun)
+			j.Channel = providers.Channel(ch)
+			return j, err
+		})
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("claim %s deliveries: %w", channel, err)
 	}
-	// The queue order is lost in RETURNING; keep the oldest first.
 	return jobs, nil
+}
+
+// Renew implements Store.
+func (s *PGStore) Renew(ctx context.Context, ids []string, lease time.Duration, worker string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		UPDATE deliveries SET locked_until = now() + $2::interval
+		WHERE id = ANY($1::uuid[]) AND locked_by = $3 AND status = 'sending'
+		RETURNING id::text`, ids, lease.String(), worker)
+	if err != nil {
+		return nil, fmt.Errorf("renew leases: %w", err)
+	}
+	kept, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("renew leases: %w", err)
+	}
+	return kept, nil
+}
+
+// Release implements Store. The attempt that never happened is not counted.
+func (s *PGStore) Release(ctx context.Context, ids []string, worker string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE deliveries SET status = 'queued', attempts = greatest(attempts - 1, 0),
+		       locked_until = NULL, locked_by = NULL, updated_at = now()
+		WHERE id = ANY($1::uuid[]) AND locked_by = $2 AND status = 'sending'`, ids, worker)
+	if err != nil {
+		return fmt.Errorf("release %d deliveries: %w", len(ids), err)
+	}
+	return nil
 }
 
 // Finish implements Store.
@@ -361,6 +419,42 @@ func (s *PGStore) Resume(ctx context.Context, channel providers.Channel) (bool, 
 		return false, fmt.Errorf("resume %s: %w", channel, err)
 	}
 	return resumed, nil
+}
+
+// Discard implements Store.
+func (s *PGStore) Discard(ctx context.Context, channel providers.Channel) (bool, int, error) {
+	var (
+		paused bool
+		failed int
+	)
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM channel_pauses WHERE channel = $1`, string(channel))
+		if err != nil {
+			return err
+		}
+		if paused = tag.RowsAffected() > 0; !paused {
+			return nil
+		}
+		rows, err := tx.Query(ctx, `
+			UPDATE deliveries d SET status = 'failed', error_class = 'permanent', error_code = 'discarded',
+			       error_detail = 'permanent: discarded by an administrator', updated_at = now()
+			FROM messages m
+			WHERE d.channel = $1 AND d.status = 'queued' AND m.id = d.message_id
+			RETURNING coalesce(m.campaign_id::text, '')`, string(channel))
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		failed = len(ids)
+		return RefreshCampaigns(ctx, tx, compact(ids))
+	})
+	if err != nil {
+		return false, 0, fmt.Errorf("discard %s: %w", channel, err)
+	}
+	return paused, failed, nil
 }
 
 func isUUID(s string) bool {

@@ -125,21 +125,18 @@ func senderOptions(live *setup.Live) iam.SenderOptions {
 	return iam.SenderOptions{Provider: "fake", Live: false}
 }
 
-// actionChannelResumed is the audit action of an administrator lifting a
-// channel pause; entity "channel".
-const actionChannelResumed = "channel_resumed"
-
 // policyDefaults are the global reply settings for new campaigns.
 func policyDefaults(s settings.Snapshot, live *setup.Live) campaigns.PolicyDefaults {
 	return campaigns.PolicyDefaults{
 		AllowReplies:  s.Flag(settings.KeyAllowRepliesDefault),
 		Routing:       campaigns.ReplyRouting(s.Value(settings.KeyReplyRoutingDefault)),
 		Notify:        campaigns.NotifyMode(s.Value(settings.KeyNotifyOnReplyDefault)),
-		ReplyDomain:   s.Value(settings.KeyInboundEmailDomain),
+		ReplyDomain:   replyDomain(s),
 		TwoWayNumber:  s.Value(settings.KeySMSTwoWayNumber),
 		SenderName:    s.Value(settings.KeySMSSenderName),
 		EmailProvider: live.Email().Name(),
 		SMSProvider:   live.SMS().Name(),
+		DryRun:        dryRun(s, live),
 	}
 }
 
@@ -151,12 +148,29 @@ func sendDefaults(s settings.Snapshot, live *setup.Live) conversations.SendDefau
 	}
 	return conversations.SendDefaults{
 		EmailFrom:            senders.ParseAddress(live.Config().EmailFrom),
-		ReplyDomain:          s.Value(settings.KeyInboundEmailDomain),
+		ReplyDomain:          replyDomain(s),
+		DryRun:               dryRun(s, live),
 		SMSFrom:              smsFrom,
 		EmailProvider:        live.Email().Name(),
 		SMSProvider:          live.SMS().Name(),
 		ReassignOnAdminReply: s.Flag(settings.KeyAdminReassignOnReply),
 	}
+}
+
+// dryRun is whatever says nothing may leave: the settings or the providers in
+// effect (live falls back to DRY_RUN when saved settings cannot be applied).
+func dryRun(s settings.Snapshot, live *setup.Live) bool {
+	return s.DryRun() || live.Config().DryRun
+}
+
+// replyDomain is the domain answers go to, or "" while inbound e-mail is not
+// fully set up: without the token the Inbound Parse URL answers 404, and every
+// r+<token>@ answer would be lost.
+func replyDomain(s settings.Snapshot) string {
+	if s.Value(settings.KeyInboundEmailToken) == "" {
+		return ""
+	}
+	return s.Value(settings.KeyInboundEmailDomain)
 }
 
 // inboundConfig is how received answers are matched and who is told.

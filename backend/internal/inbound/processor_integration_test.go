@@ -5,6 +5,7 @@ package inbound_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -212,9 +213,23 @@ func TestSMSAnswerLandsInTheThread(t *testing.T) {
 		[]byte(form.Encode()), nil); got != http.StatusOK {
 		t.Fatalf("status %d, want 200", got)
 	}
+	// The gateway repeats the forward at once: stored once.
+	if got := e.post(t, "/providers/sms/smsplanet/inbound/"+smsToken, "application/x-www-form-urlencoded",
+		[]byte(form.Encode()), nil); got != http.StatusOK {
+		t.Fatalf("repeat: status %d, want 200", got)
+	}
 	e.drain(t)
 	if s, why := e.state(t, inbound.KindInboundSMS); s != "done" {
 		t.Fatalf("event %q (%s), want done", s, why)
+	}
+	var events int
+	var payloadGone bool
+	if err := e.pool.QueryRow(context.Background(), `SELECT count(*), bool_and(payload IS NULL) FROM provider_events
+		WHERE kind = 'inbound_sms'`).Scan(&events, &payloadGone); err != nil {
+		t.Fatal(err)
+	}
+	if events != 1 || !payloadGone {
+		t.Errorf("events = %d, payload cleared = %v; want 1 and true", events, payloadGone)
 	}
 	var body, conv string
 	if err := e.pool.QueryRow(context.Background(), `SELECT body, conversation_id::text FROM messages
@@ -300,5 +315,24 @@ func TestEmailAnswerByTokenSpamAndAutoReply(t *testing.T) {
 	}
 	if stripped != "Dziękuję, będę." {
 		t.Fatalf("stripped body %q", stripped)
+	}
+}
+
+// A simulated answer is refused once DRY_RUN is off (here: the policy's
+// defaults are not dry-run), e.g. when an old one is reprocessed.
+func TestSimulatedAnswerOutsideDryRunIsDead(t *testing.T) {
+	e := setup(t)
+	env := []byte(`{"method":"POST","query":"","body":"` + base64.StdEncoding.EncodeToString([]byte("from=48500100101&text=Tak")) + `"}`)
+	if _, _, err := e.store.Insert(context.Background(), inbound.ProviderSimulator, inbound.KindInboundSMS, "sim:1", "", env); err != nil {
+		t.Fatal(err)
+	}
+	e.drain(t)
+	if s, why := e.state(t, inbound.KindInboundSMS); s != "dead" || !strings.Contains(why, "outside DRY_RUN") {
+		t.Fatalf("simulated event %q (%s), want dead outside DRY_RUN", s, why)
+	}
+	var n int
+	_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM messages WHERE direction = 'in'`).Scan(&n)
+	if n != 0 {
+		t.Errorf("answers stored = %d, want none", n)
 	}
 }

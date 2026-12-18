@@ -112,8 +112,13 @@ func Classify(err error) Failure {
 
 	class := ClassUnknown
 	switch {
-	case errors.Is(err, ErrCredentialsRejected), errors.Is(err, ErrSenderNotVerified):
+	case errors.Is(err, ErrCredentialsRejected):
 		class = ClassConfig
+	case errors.Is(err, ErrSenderNotVerified):
+		// One address the operator refuses (a teacher's own sender whose
+		// verification was withdrawn) must not stop everyone else's e-mail:
+		// the row fails and can be retried after the sender is fixed.
+		class = ClassPermanent
 	case IsPermanent(err):
 		class = ClassPermanent
 	case IsTransient(err):

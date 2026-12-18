@@ -95,7 +95,7 @@ func ParseSendGridInbound(contentType string, body []byte) (SendGridInbound, err
 		if err != nil {
 			return SendGridInbound{}, fmt.Errorf("%w: %w", ErrMalformedEmail, err)
 		}
-		data, err := io.ReadAll(io.LimitReader(p, 12<<20))
+		data, err := io.ReadAll(io.LimitReader(p, maxEmailBody))
 		if err != nil {
 			return SendGridInbound{}, fmt.Errorf("%w: %w", ErrMalformedEmail, err)
 		}

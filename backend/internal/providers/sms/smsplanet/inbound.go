@@ -60,12 +60,12 @@ func ParseInbound(contentType string, body []byte, query url.Values) (InboundSMS
 	switch {
 	case mediaType == "application/json" || (mediaType == "" && len(body) > 0 && (body[0] == '{')):
 		if err := jsonFields(body, fields); err != nil {
-			return InboundSMS{}, fmt.Errorf("%w: %v", ErrMalformedInbound, err)
+			return InboundSMS{}, fmt.Errorf("%w: %w", ErrMalformedInbound, err)
 		}
 	case len(body) > 0:
 		form, err := url.ParseQuery(string(body))
 		if err != nil {
-			return InboundSMS{}, fmt.Errorf("%w: %v", ErrMalformedInbound, err)
+			return InboundSMS{}, fmt.Errorf("%w: %w", ErrMalformedInbound, err)
 		}
 		addValues(form, fields)
 	}

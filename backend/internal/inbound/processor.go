@@ -168,6 +168,10 @@ func reasonOf(err error) string {
 
 func (p *Processor) handle(ctx context.Context, ev Event) (string, error) {
 	switch {
+	case ev.Provider == ProviderSimulator && !p.config().Receive.Defaults.DryRun:
+		// A made-up answer (perhaps reprocessed) must never trigger real e-mails
+		// or a staff reply to a parent once real sending is on.
+		return "", permanent{"simulated answer outside DRY_RUN"}
 	case ev.Provider == "smsplanet" && ev.Kind == KindStatus:
 		n, err := smsplanet.ParseNotification(ev.Payload)
 		if err != nil {
@@ -240,7 +244,7 @@ func (p *Processor) inboundSMS(ctx context.Context, ev Event) (string, error) {
 	}
 	cfg := p.config()
 	res, err := p.receiver.Receive(ctx, conversations.Inbound{
-		Channel: providers.ChannelSMS, From: m.From, To: m.To,
+		Channel: providers.ChannelSMS, From: m.From, To: m.To, EventID: ev.ID,
 		Body: m.Text, BodyStripped: m.Text, ReceivedAt: m.ReceivedAt,
 	}, cfg.Receive)
 	if err != nil {
@@ -272,14 +276,21 @@ func (p *Processor) inboundEmail(ctx context.Context, ev Event) (string, error) 
 		atts[i] = conversations.Attachment(a)
 	}
 	res, err := p.receiver.Receive(ctx, conversations.Inbound{
-		Channel: providers.ChannelEmail, From: in.Email.From,
+		Channel: providers.ChannelEmail, From: in.Email.From, EventID: ev.ID,
 		Recipients: append(append([]string{}, in.Email.Recipients...), in.EnvelopeTo...),
 		Subject:    in.Email.Subject, Body: in.Email.Text, BodyStripped: StripQuote(in.Email.Text),
 		RFCMessageID: in.Email.MessageID, InReplyTo: in.Email.InReplyTo, References: in.Email.References,
 		ReceivedAt: in.Email.Date, Attachments: atts, Authenticated: in.Authenticated(),
 	}, cfg.Receive)
-	if errors.Is(err, conversations.ErrStaffNotAuthenticated) {
+	switch {
+	case errors.Is(err, conversations.ErrStaffNotAuthenticated):
 		return "", permanent{"staff reply failed SPF/DKIM"}
+	case errors.Is(err, conversations.ErrOptedOut):
+		return "", permanent{"staff reply: recipient opted out of the channel"}
+	case errors.Is(err, conversations.ErrNoChannel):
+		return "", permanent{"staff reply: recipient has no usable channel"}
+	case errors.Is(err, conversations.ErrEmptyBody):
+		return "", permanent{"staff reply: empty body"}
 	}
 	if err != nil {
 		p.logger.Error("inbound: receive e-mail", "event_id", ev.ID, "err", err)

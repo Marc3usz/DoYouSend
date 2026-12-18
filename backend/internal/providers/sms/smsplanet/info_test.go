@@ -101,7 +101,7 @@ func TestMessageInfo(t *testing.T) {
 func TestMessageInfoThrottle(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	calls := 0
-	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		calls++
 		_, _ = io.WriteString(w, `{"result":"OK","message":""}`)
 	})

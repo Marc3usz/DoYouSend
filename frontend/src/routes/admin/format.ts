@@ -130,7 +130,13 @@ const actionTexts: Record<string, string> = {
 	sender_domain_removed: 'Usunięcie domeny nadawcy',
 	sender_address_added: 'Dodanie adresu nadawcy',
 	sender_address_updated: 'Zmiana adresu nadawcy',
-	sender_address_removed: 'Usunięcie adresu nadawcy'
+	sender_address_removed: 'Usunięcie adresu nadawcy',
+	conversation_reassigned: 'Przekazanie rozmowy',
+	recipient_opt_out: 'Zmiana rezygnacji odbiorcy',
+	channel_resumed: 'Wznowienie wstrzymanego kanału',
+	channel_discarded: 'Odrzucenie wiadomości ze wstrzymanego kanału',
+	inbound_reprocessed: 'Ponowne przetworzenie zdarzenia operatora',
+	inbound_simulated: 'Symulowana odpowiedź (tryb testowy)'
 };
 
 /** Every action with a Polish name, for the log's filter, sorted by that name. */

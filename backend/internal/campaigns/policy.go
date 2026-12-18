@@ -19,6 +19,7 @@ type PolicyDefaults struct {
 	// TwoWayNumber is the 2WAY number; SenderName the one-way SMS sender.
 	TwoWayNumber, SenderName   string
 	EmailProvider, SMSProvider string
+	DryRun                     bool
 }
 
 // PGPolicyResolver resolves a campaign's reply policy from the settings, the
@@ -40,7 +41,7 @@ func (r *PGPolicyResolver) ReplyPolicy(ctx context.Context, userID string, sende
 	p := ReplyPolicy{
 		AllowReplies: d.AllowReplies, Routing: d.Routing, Notify: d.Notify, ReplyDomain: d.ReplyDomain,
 		TwoWayNumber: d.TwoWayNumber, SenderName: d.SenderName,
-		EmailProvider: d.EmailProvider, SMSProvider: d.SMSProvider,
+		EmailProvider: d.EmailProvider, SMSProvider: d.SMSProvider, DryRun: d.DryRun,
 	}
 	var userRouting, userNotify, addrRouting *string
 	err := r.pool.QueryRow(ctx, `

@@ -41,6 +41,9 @@ type Job struct {
 	Attempts     int
 	SendSolo     bool
 	Parts        int
+	// DryRun rows were enqueued under DRY_RUN and are only ever simulated, even
+	// when real sending was switched on while they waited.
+	DryRun bool
 }
 
 // Outcome is what happened to one job.
@@ -79,6 +82,8 @@ type NewDelivery struct {
 	// is over the part limit): they show in the history but are never sent.
 	Failed  bool
 	Failure providers.Failure
+	// DryRun pins simulation on the row: it never reaches a real provider.
+	DryRun bool
 }
 
 // Pause is a stopped channel.
@@ -103,11 +108,22 @@ type Store interface {
 	// ExpireLeases turns rows whose lease ran out into unknown: the process
 	// sending them stopped and the provider may or may not have the message.
 	ExpireLeases(ctx context.Context) (int, error)
+	// Renew extends the lease of rows worker still holds, right before they go
+	// to a provider, and returns the IDs it renewed. A row missing from the
+	// result was taken away (its lease expired) and must not be sent.
+	Renew(ctx context.Context, ids []string, lease time.Duration, worker string) ([]string, error)
+	// Release puts rows worker holds but never handed to a provider back in the
+	// queue (an error stopped the round before their turn).
+	Release(ctx context.Context, ids []string, worker string) error
 	// ApplyStatus applies a provider report. matched is false when no delivery
 	// carries the report's IDs yet (the processor retries it later).
 	ApplyStatus(ctx context.Context, ev providers.StatusEvent) (matched bool, err error)
 	Pauses(ctx context.Context) ([]Pause, error)
 	Resume(ctx context.Context, channel providers.Channel) (bool, error)
+	// Discard lifts a pause and fails every row still queued on the channel, for
+	// when the waiting messages cannot go out as they are (their sender is
+	// frozen on the row). They can be retried from the history later.
+	Discard(ctx context.Context, channel providers.Channel) (paused bool, failed int, err error)
 }
 
 // Senders returns the providers in effect now; the settings panel swaps them.

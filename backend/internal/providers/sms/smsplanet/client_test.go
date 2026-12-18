@@ -124,7 +124,7 @@ func TestSendReplies(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tt.status)
 				_, _ = io.WriteString(w, tt.body)
 			})
@@ -150,7 +150,7 @@ func TestSendReplies(t *testing.T) {
 }
 
 func TestErrorTextHasNoGatewayMessage(t *testing.T) {
-	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"errorMsg":"numer 500100101 zablokowany","errorCode":106}`)
 	})
 	_, err := c.Send(context.Background(), SendRequest{From: twoW, Text: "x", To: []string{numA}})

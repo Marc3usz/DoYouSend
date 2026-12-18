@@ -36,7 +36,7 @@ func TestAccountCalls(t *testing.T) {
 	})
 
 	t.Run("sender fields as list", func(t *testing.T) {
-		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, `{"senderFields":["TEST","Szkola"]}`)
 		})
 		got, err := c.SenderFields(ctx, ProductSMS)
@@ -76,7 +76,7 @@ func TestAccountCalls(t *testing.T) {
 	})
 
 	t.Run("result not OK", func(t *testing.T) {
-		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, `{"result":"FAIL"}`)
 		})
 		if err := c.BlacklistAdd(ctx, numA); err == nil {

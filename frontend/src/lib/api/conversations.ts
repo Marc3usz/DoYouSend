@@ -247,3 +247,15 @@ export async function listChannelPauses(fetch?: typeof globalThis.fetch): Promis
 export function resumeChannel(channel: Channel, fetch?: typeof globalThis.fetch): Promise<void> {
 	return api<void>(`/admin/channel-pauses/${channel}/resume`, { method: 'POST', fetch });
 }
+
+/** Fails what waits on a paused channel and lifts the pause; returns how many failed. */
+export async function discardChannel(
+	channel: Channel,
+	fetch?: typeof globalThis.fetch
+): Promise<number> {
+	const { failed } = await api<{ failed: number }>(`/admin/channel-pauses/${channel}/discard`, {
+		method: 'POST',
+		fetch
+	});
+	return failed;
+}

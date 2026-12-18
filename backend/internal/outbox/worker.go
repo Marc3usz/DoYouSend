@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	netmail "net/mail"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -196,13 +198,17 @@ func (w *Worker) Once(ctx context.Context, ch providers.Channel) (int, error) {
 }
 
 func (w *Worker) sendEmail(ctx context.Context, jobs []Job) error {
-	sender := w.senders.Email()
+	live := w.senders.Email()
 	outcomes := make([]Outcome, 0, len(jobs))
-	for _, j := range jobs {
-		if sender == nil {
+	for i, j := range jobs {
+		if live == nil {
 			outcomes = append(outcomes, w.failure(j, providers.Classified(providers.ClassConfig, "no_provider",
 				fmt.Errorf("no e-mail provider configured")), "", false))
 			continue
+		}
+		sender := live
+		if j.DryRun {
+			sender = providers.WrapDryRunEmail(live, w.logger)
 		}
 		msg, err := emailMessage(j)
 		if err != nil {
@@ -210,7 +216,14 @@ func (w *Worker) sendEmail(ctx context.Context, jobs []Job) error {
 			continue
 		}
 		if err := w.limits[providers.ChannelEmail].wait(ctx); err != nil {
-			return err
+			return w.stop(ctx, jobs[i:], providers.ChannelEmail, outcomes, err)
+		}
+		// Rows wait their turn in this round; keep every remaining one leased so
+		// the reaper does not call them unknown before they were even tried.
+		if ok, err := w.renew(ctx, jobs[i:], j.DeliveryID); err != nil {
+			return w.stop(ctx, jobs[i:], providers.ChannelEmail, outcomes, err)
+		} else if !ok {
+			continue // the lease was lost: someone else owns the row now
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, w.cfg.SendTimeout)
 		res, err := sender.Send(sendCtx, msg)
@@ -228,6 +241,30 @@ func (w *Worker) sendEmail(ctx context.Context, jobs []Job) error {
 		})
 	}
 	return w.store.Finish(ctx, providers.ChannelEmail, outcomes)
+}
+
+// renew extends the lease of the rows still waiting in this round and reports
+// whether next, the one about to be sent, is still ours.
+func (w *Worker) renew(ctx context.Context, waiting []Job, next string) (bool, error) {
+	ids := make([]string, len(waiting))
+	for i, j := range waiting {
+		ids[i] = j.DeliveryID
+	}
+	kept, err := w.store.Renew(ctx, ids, w.cfg.Lease, w.id)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(kept, next), nil
+}
+
+// stop ends a round early: what was sent is recorded, what was not goes back
+// to the queue, and err is returned.
+func (w *Worker) stop(ctx context.Context, unsent []Job, ch providers.Channel, done []Outcome, err error) error {
+	ids := make([]string, len(unsent))
+	for i, j := range unsent {
+		ids[i] = j.DeliveryID
+	}
+	return errors.Join(err, w.store.Finish(ctx, ch, done), w.store.Release(ctx, ids, w.id))
 }
 
 // emailMessage builds the provider message; addresses were validated when the
@@ -258,8 +295,8 @@ func emailMessage(j Job) (providers.Message, error) {
 }
 
 func (w *Worker) sendSMS(ctx context.Context, jobs []Job) error {
-	sender := w.senders.SMS()
-	if sender == nil {
+	live := w.senders.SMS()
+	if live == nil {
 		outcomes := make([]Outcome, len(jobs))
 		for i, j := range jobs {
 			outcomes[i] = w.failure(j, providers.Classified(providers.ClassConfig, "no_provider",
@@ -267,14 +304,37 @@ func (w *Worker) sendSMS(ctx context.Context, jobs []Job) error {
 		}
 		return w.store.Finish(ctx, providers.ChannelSMS, outcomes)
 	}
-	for _, chunk := range Chunks(jobs, sender.MaxBatch()) {
+	chunks := Chunks(jobs, live.MaxBatch())
+	for n, chunk := range chunks {
+		var waiting []Job
+		for _, c := range chunks[n:] {
+			waiting = append(waiting, c...)
+		}
+		if err := w.limits[providers.ChannelSMS].wait(ctx); err != nil {
+			return w.stop(ctx, waiting, providers.ChannelSMS, nil, err)
+		}
+		ids := make([]string, len(waiting))
+		for i, j := range waiting {
+			ids[i] = j.DeliveryID
+		}
+		kept, err := w.store.Renew(ctx, ids, w.cfg.Lease, w.id)
+		if err != nil {
+			return w.stop(ctx, waiting, providers.ChannelSMS, nil, err)
+		}
+		claimed := len(chunk)
+		chunk = slices.DeleteFunc(slices.Clone(chunk), func(j Job) bool { return !slices.Contains(kept, j.DeliveryID) })
+		if len(chunk) == 0 {
+			continue
+		}
+		sender := live
+		if chunk[0].DryRun {
+			parts := chunk[0].Parts
+			sender = providers.WrapDryRunSMS(live, func(string) int { return parts }, w.logger)
+		}
 		b := providers.SMSBatch{From: chunk[0].From, Body: chunk[0].Body}
 		for _, j := range chunk {
 			b.To = append(b.To, j.To)
 			b.DeliveryIDs = append(b.DeliveryIDs, j.DeliveryID)
-		}
-		if err := w.limits[providers.ChannelSMS].wait(ctx); err != nil {
-			return err
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, w.cfg.SendTimeout)
 		res, err := sender.SendSMS(sendCtx, b)
@@ -296,7 +356,9 @@ func (w *Worker) sendSMS(ctx context.Context, jobs []Job) error {
 				"class", outcomes[0].Failure.Class, "code", outcomes[0].Failure.Code, "next", outcomes[0].Status)
 		}
 		if ferr := w.store.Finish(ctx, providers.ChannelSMS, outcomes); ferr != nil {
-			return ferr
+			// This chunk went out and stays sending (its lease turns it unknown);
+			// the later ones never did and go back to the queue.
+			return w.stop(ctx, waiting[claimed:], providers.ChannelSMS, nil, ferr)
 		}
 	}
 	return nil
@@ -344,12 +406,15 @@ func (w *Worker) backoff(attempts int) time.Duration {
 }
 
 // Chunks groups SMS jobs that may share one request: the same sender and a
-// byte-identical body, no number twice (a gateway silently drops repeats, which
+// byte-identical body, the same DRY_RUN pin, no number twice (a gateway silently drops repeats, which
 // would leave one delivery without a report), and at most size numbers. A job
 // marked SendSolo goes alone.
 func Chunks(jobs []Job, size int) [][]Job {
 	size = max(size, 1)
-	type key struct{ from, body string }
+	type key struct {
+		from, body string
+		dryRun     bool
+	}
 	var out [][]Job
 	open := map[key][]int{} // indexes into out of chunks still accepting jobs
 	for _, j := range jobs {
@@ -357,7 +422,7 @@ func Chunks(jobs []Job, size int) [][]Job {
 			out = append(out, []Job{j})
 			continue
 		}
-		k := key{j.From, j.Body}
+		k := key{j.From, j.Body, j.DryRun}
 		placed := false
 		for _, idx := range open[k] {
 			c := out[idx]

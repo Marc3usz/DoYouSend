@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import {
+		discardChannel,
 		reprocessInboundEvent,
 		resumeChannel,
 		type InboundEvent,
@@ -82,6 +83,27 @@
 			toast('Nie udało się wznowić wysyłki.', 'error');
 		}
 	}
+
+	async function discard(ch: Channel) {
+		if (
+			!(await askConfirm({
+				title: `Odrzucić zaległe wiadomości: ${channelLabels[ch]}?`,
+				message:
+					'Wiadomości czekające na tym kanale zostaną oznaczone jako nieudane, a kanał ruszy dla nowych. Użyj tego, gdy czekające wiadomości nie mogą wyjść (np. nadawcy nie da się już użyć). Wysyłki z historii można potem ponowić.',
+				confirmLabel: 'Odrzuć i wznów',
+				tone: 'danger'
+			}))
+		) {
+			return;
+		}
+		try {
+			const n = await discardChannel(ch);
+			toast(`Odrzucono wiadomości: ${n}. Kanał wznowiony.`);
+			await invalidateAll();
+		} catch {
+			toast('Nie udało się odrzucić wiadomości.', 'error');
+		}
+	}
 </script>
 
 <svelte:head>
@@ -115,6 +137,9 @@
 					od
 					{dateTimeText(p.pausedAt)} — <code>{p.reasonCode}</code>
 					<button type="button" class="small" onclick={() => resume(p.channel)}>Wznów</button>
+					<button type="button" class="small ghost" onclick={() => discard(p.channel)}
+						>Odrzuć zaległe i wznów</button
+					>
 				</li>
 			{/each}
 		</ul>

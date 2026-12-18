@@ -5,6 +5,8 @@ package sms
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -39,6 +41,7 @@ type Fake struct {
 	batches     []providers.SMSBatch
 	maxMessages int
 	counter     uint64
+	run         string // random per process: IDs stay unique across restarts
 	failNext    error
 	logger      *slog.Logger
 }
@@ -48,7 +51,9 @@ func NewFake(logger *slog.Logger) *Fake {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Fake{maxMessages: DefaultMaxMessages, logger: logger}
+	var run [4]byte
+	_, _ = rand.Read(run[:])
+	return &Fake{maxMessages: DefaultMaxMessages, logger: logger, run: hex.EncodeToString(run[:])}
 }
 
 // Name implements providers.SMSSender.
@@ -78,7 +83,7 @@ func (f *Fake) SendSMS(ctx context.Context, b providers.SMSBatch) (providers.SMS
 		return providers.SMSResult{}, err
 	}
 	f.counter++
-	id := fmt.Sprintf("fake-sms-%d", f.counter)
+	id := fmt.Sprintf("fake-sms-%s-%d", f.run, f.counter)
 	if len(f.batches) >= f.maxMessages {
 		f.batches = f.batches[1:]
 	}

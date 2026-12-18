@@ -130,7 +130,7 @@ func ParseNotification(body []byte) (Notification, error) {
 		Notification map[string]json.RawMessage `json:"notification"`
 	}
 	if err := json.Unmarshal(stripTrailingCommas(body), &env); err != nil || env.Notification == nil {
-		return Notification{}, fmt.Errorf("%w: %v", ErrMalformedNotification, err)
+		return Notification{}, fmt.Errorf("%w: %w", ErrMalformedNotification, err)
 	}
 	f := env.Notification
 	str := func(k string) string {

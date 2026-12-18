@@ -28,7 +28,9 @@ import (
 const (
 	maxStatusBody = 2 << 20
 	maxSMSBody    = 64 << 10
-	maxEmailBody  = 10 << 20
+	// SendGrid Inbound Parse posts up to 30 MB; a parent's photos must not
+	// make the text of the answer bounce.
+	maxEmailBody = 30 << 20
 )
 
 // Secrets returns the current webhook secrets from the settings; an empty one
@@ -143,9 +145,20 @@ func (h *Intake) smsplanetInbound(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	dedup := sum([]byte(r.URL.RawQuery), body)
-	if m, err := smsplanet.ParseInbound(r.Header.Get("Content-Type"), body, r.URL.Query()); err == nil {
+	// A forward with the gateway's message ID or a date repeats byte for byte,
+	// so its content identifies it. Without either, the same parent answering
+	// "TAK" again a week later would look like a repeat and be dropped: then
+	// the minute it arrived is part of the key (a repeat within that minute is
+	// still caught; one later shows twice rather than getting lost).
+	m, perr := smsplanet.ParseInbound(r.Header.Get("Content-Type"), body, r.URL.Query())
+	var dedup string
+	switch {
+	case perr == nil && (m.ProviderID != "" || !m.ReceivedAt.IsZero()):
 		dedup = m.DedupKey()
+	case perr == nil:
+		dedup = m.DedupKey() + "@" + time.Now().UTC().Format("2006-01-02T15:04")
+	default:
+		dedup = sum([]byte(r.URL.RawQuery), body, []byte(time.Now().UTC().Format("2006-01-02T15:04")))
 	}
 	h.save(w, r, "smsplanet", KindInboundSMS, dedup, r.Header.Get("Content-Type"), env)
 }

@@ -100,6 +100,11 @@ export function failureReasonText(reason: string): string {
 			r.includes('sender not verified'),
 			'operator nie przyjmuje adresu nadawcy — zweryfikuj go i wyślij ponownie'
 		],
+		[r.includes('recipient opted out'), 'odbiorca zrezygnował z tego kanału'],
+		[
+			r.includes('discarded by an administrator'),
+			'administrator odrzucił wiadomości czekające na wstrzymanym kanale'
+		],
 		[r.includes('rate limit'), 'operator chwilowo ograniczył wysyłkę'],
 		[r.includes('no sender configured'), 'brak skonfigurowanego operatora'],
 		[

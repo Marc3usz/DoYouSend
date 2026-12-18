@@ -132,9 +132,9 @@ func main() {
 		outboxStore := outbox.NewPGStore(pool)
 		worker := outbox.New(outboxStore, live, outbox.Config{}, logger)
 		adminOnly := func(h http.HandlerFunc) http.HandlerFunc { return h } // iam.Middleware guards /api/admin
-		outbox.NewPauseHandler(outboxStore, worker.Kick, func(ctx context.Context, ch string) {
+		outbox.NewPauseHandler(outboxStore, worker.Kick, func(ctx context.Context, action, ch string) {
 			u, _ := iam.UserFrom(ctx)
-			iamSvc.Record(ctx, u.ID, actionChannelResumed, "channel", ch, nil)
+			iamSvc.Record(ctx, u.ID, action, "channel", ch, nil)
 		}, logger).Register(mux, adminOnly)
 
 		campaignStore := campaigns.NewPGStore(pool)
@@ -175,7 +175,7 @@ func main() {
 				snap := settingsSvc.Current()
 				return conversations.ComposerSettings{
 					AllowRepliesDefault: snap.Flag(settings.KeyAllowRepliesDefault),
-					EmailReplies:        snap.Value(settings.KeyInboundEmailDomain) != "",
+					EmailReplies:        replyDomain(snap) != "",
 					SMSReplies:          snap.Value(settings.KeySMSTwoWayNumber) != "",
 				}
 			},
