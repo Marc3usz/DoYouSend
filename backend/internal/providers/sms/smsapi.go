@@ -318,6 +318,8 @@ func classifySMSAPIError(recipientID string, code int, message string) error {
 		return providers.RateLimitError(err, 0)
 	case 8, 103, 201, 999:
 		return providers.TransientError(err)
+	case 101, 102:
+		return providers.PermanentError(fmt.Errorf("%w: %w", providers.ErrCredentialsRejected, err))
 
 	// Permanent errors (all other codes, including unknown codes):
 	// 7: Short links disabled on account (skrócone linki wyłączone na koncie)
@@ -354,6 +356,8 @@ func classifyHTTPStatus(recipientID string, status int, header http.Header) erro
 			err = fmt.Errorf("%w (Retry-After: %s)", err, ra)
 		}
 		return providers.RateLimitError(err, retryAfter)
+	case status == http.StatusUnauthorized:
+		return providers.PermanentError(fmt.Errorf("%w: %w", providers.ErrCredentialsRejected, err))
 	case status >= 400 && status < 500:
 		return providers.PermanentError(err)
 	case status >= 500:

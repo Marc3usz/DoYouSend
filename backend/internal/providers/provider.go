@@ -25,6 +25,17 @@ var (
 	// ErrGatewayUnavailable signals a 5xx or connection-refused from the gateway.
 	ErrGatewayUnavailable = errors.New("gateway unavailable")
 
+	// ErrCredentialsRejected signals that the operator refused the API key or the
+	// login: SendGrid HTTP 401 (also a key used with the other SendGrid region),
+	// SMTP 535, SMSAPI 101/102 or HTTP 401. Nothing gets through until an
+	// administrator fixes the settings.
+	ErrCredentialsRejected = errors.New("credentials rejected")
+
+	// ErrSenderNotVerified signals that the operator does not accept the From
+	// address (SendGrid 403 on the "from" field): it is not a verified sender
+	// identity or in an authenticated domain.
+	ErrSenderNotVerified = errors.New("sender not verified")
+
 	// ErrDryRun is returned (informational) when DRY_RUN prevents actual sending.
 	ErrDryRun = errors.New("dry run: message recorded but not sent")
 )

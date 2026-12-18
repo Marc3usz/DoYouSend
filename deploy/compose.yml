@@ -41,6 +41,8 @@ services:
 
   api:
     build: ../backend
+    # Gotowy obraz z wdroz.ps1 (docker load); bez niego compose zbuduje go na miejscu.
+    image: doyousend/api:latest
     restart: unless-stopped
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -64,6 +66,7 @@ services:
 
   web:
     build: ../frontend
+    image: doyousend/web:latest
     restart: unless-stopped
     depends_on:
       api: { condition: service_healthy }

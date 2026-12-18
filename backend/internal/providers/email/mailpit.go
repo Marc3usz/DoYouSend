@@ -242,6 +242,11 @@ func classifySMTPError(recipientID string, err error) error {
 	// Protocol-level SMTP response codes from textproto.
 	var tpErr *textproto.Error
 	if errors.As(err, &tpErr) {
+		// 535: authentication credentials invalid; 530: the server requires a login
+		// that is not configured; 534/538: it wants a stronger mechanism or TLS.
+		if tpErr.Code == 535 || tpErr.Code == 530 || tpErr.Code == 534 || tpErr.Code == 538 {
+			return providers.PermanentError(fmt.Errorf("%w: %w", providers.ErrCredentialsRejected, wrap(err)))
+		}
 		if tpErr.Code >= 500 && tpErr.Code < 600 {
 			return providers.PermanentError(wrap(err))
 		}

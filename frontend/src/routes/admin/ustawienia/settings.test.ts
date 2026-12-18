@@ -9,6 +9,7 @@ import {
 	isLocalHost,
 	sendsExternally,
 	settingsFailureOf,
+	testFailureOf,
 	turnsRealSendingOn
 } from './settings';
 
@@ -205,5 +206,23 @@ describe('sendsExternally with an SMTP server', () => {
 	});
 	it('never counts in test mode', () => {
 		expect(sendsExternally({ ...live, dryRun: true, smtpHost: 'smtp.szkola.example' })).toBe(false);
+	});
+});
+
+describe('testFailureOf', () => {
+	const apiError = (code: string) => new ApiError(502, 'x', { code, message: 'english detail' });
+	it('explains a rejected key with the SendGrid region', () => {
+		const got = testFailureOf(apiError('provider_credentials'));
+		expect(got.status).toBe(502);
+		expect(got.failure).toContain('region');
+		expect(got.failure).not.toContain('english detail');
+	});
+	it('explains an unverified sender', () => {
+		expect(testFailureOf(apiError('provider_sender_unverified')).failure).toContain(
+			'Sender Authentication'
+		);
+	});
+	it('keeps the generic text for other provider errors', () => {
+		expect(testFailureOf(apiError('provider_error')).failure).toContain('english detail');
 	});
 });

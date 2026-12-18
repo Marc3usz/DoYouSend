@@ -226,6 +226,8 @@ var knownCauses = []error{
 	providers.ErrInvalidRecipient,
 	providers.ErrGatewayTimeout,
 	providers.ErrGatewayUnavailable,
+	providers.ErrCredentialsRejected,
+	providers.ErrSenderNotVerified,
 	errNoSender,
 	context.Canceled,
 	context.DeadlineExceeded,

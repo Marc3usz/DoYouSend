@@ -187,7 +187,7 @@ func handleTestMessage(live *setup.Live, auditor *iam.Service, logger *slog.Logg
 		if err != nil {
 			// Not err itself: an SMTP or SendGrid reply may quote the address.
 			logger.Warn("test message failed", "channel", channel, "user_id", actor.ID, "reason", providerErrorText(err))
-			httpx.Error(w, http.StatusBadGateway, httpx.ErrorBody{Code: "provider_error", Message: providerErrorText(err)})
+			httpx.Error(w, http.StatusBadGateway, httpx.ErrorBody{Code: providerErrorCode(err), Message: providerErrorText(err)})
 			return
 		}
 		dryRun := live.Config().DryRun
@@ -198,12 +198,29 @@ func handleTestMessage(live *setup.Live, auditor *iam.Service, logger *slog.Logg
 	})
 }
 
+// providerErrorCode names the two configuration mistakes the panel can explain
+// in detail; every other failure is provider_error.
+func providerErrorCode(err error) string {
+	switch {
+	case errors.Is(err, providers.ErrCredentialsRejected):
+		return "provider_credentials"
+	case errors.Is(err, providers.ErrSenderNotVerified):
+		return "provider_sender_unverified"
+	default:
+		return "provider_error"
+	}
+}
+
 // providerErrorText says what kind of failure the operator reported, without
 // the raw reply, which may quote the address or the number.
 func providerErrorText(err error) string {
 	switch {
 	case providers.IsRateLimit(err):
 		return "the operator is rate limiting; try again in a moment"
+	case errors.Is(err, providers.ErrCredentialsRejected):
+		return "the operator refused the API key or login; check it, and for SendGrid the data region"
+	case errors.Is(err, providers.ErrSenderNotVerified):
+		return "the operator does not accept the sender address; verify it with the operator"
 	case errors.Is(err, providers.ErrInvalidRecipient):
 		return "the operator refused the address or number"
 	case providers.IsPermanent(err):

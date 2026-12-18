@@ -336,6 +336,18 @@ export function testFailureOf(err: unknown): { status: number; failure: string }
 				status: 400,
 				failure: 'Podaj poprawny adres e-mail albo numer telefonu, np. +48 500 100 101.'
 			};
+		case 'provider_credentials':
+			return {
+				status: 502,
+				failure:
+					'Operator nie przyjął klucza API albo loginu. Sprawdź, czy klucz jest wklejony w całości. Przy SendGrid sprawdź też region danych: klucz z konta w UE działa tylko z regionem „Unia Europejska”, a klucz z konta globalnego tylko z „Globalny”.'
+			};
+		case 'provider_sender_unverified':
+			return {
+				status: 502,
+				failure:
+					'Operator nie przyjmuje adresu nadawcy. Zweryfikuj ten adres albo całą domenę u operatora (w SendGrid: Settings → Sender Authentication) albo wpisz adres, który jest już zweryfikowany.'
+			};
 		case 'provider_error':
 			// The provider's text is the only useful detail (e.g. a rejected key).
 			return { status: 502, failure: `Operator odrzucił wiadomość testową: ${body.message}` };
