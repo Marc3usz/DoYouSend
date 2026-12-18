@@ -174,7 +174,7 @@ var defs = []Def{
 	// An SMS answer when several staff members wrote to the number recently.
 	{Key: KeySMSAmbiguousReply, Env: "SMS_AMBIGUOUS_REPLY", Group: GroupReplies, Kind: KindEnum, Default: "last_sender",
 		Options: []string{"last_sender", "admin_queue"}},
-	{Key: KeySMSOptOutKeywords, Env: "SMS_OPTOUT_KEYWORDS", Group: GroupReplies, Kind: KindText, Default: "STOP,NIE,REZYGNUJE", Normalize: keywordList},
+	{Key: KeySMSOptOutKeywords, Env: "SMS_OPTOUT_KEYWORDS", Group: GroupReplies, Kind: KindText, Default: "STOP,REZYGNUJE", Normalize: keywordList},
 	{Key: KeyAdminReassignOnReply, Env: "ADMIN_REASSIGN_ON_REPLY", Group: GroupReplies, Kind: KindBool, Default: "false"},
 
 	{Key: KeyNotionToken, Env: "NOTION_TOKEN", Group: GroupNotion, Kind: KindSecret},

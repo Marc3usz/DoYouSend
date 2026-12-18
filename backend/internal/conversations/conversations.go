@@ -182,7 +182,7 @@ type ReceivePolicy struct {
 	// explain: "last_sender" (latest wins, marked auto-assigned) or "admin_queue".
 	SMSAmbiguous string
 	// OptOutKeywords are compared with the whole SMS, trimmed, case and
-	// diacritics ignored (STOP, NIE, REZYGNUJE).
+	// diacritics ignored (STOP, REZYGNUJE).
 	OptOutKeywords []string
 	// DefaultRouting and DefaultNotify apply when neither the campaign nor the
 	// owner says.

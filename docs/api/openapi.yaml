@@ -1875,7 +1875,7 @@ components:
             e-mail ida prosto do skrzynki nadawcy), inbound_email_token, inbound_spam_threshold
             (0 = nie odrzucaj), reply_window_days i sms_reply_window_days (okno dopasowania odpowiedzi
             po adresie lub numerze), sms_ambiguous_reply (last_sender | admin_queue),
-            sms_optout_keywords (slowa rezygnacji, np. STOP,NIE,REZYGNUJE), admin_reassign_on_reply.
+            sms_optout_keywords (slowa rezygnacji, np. STOP,REZYGNUJE; samo NIE nie wypisuje, bo to zwykla odpowiedz na pytanie), admin_reassign_on_reply.
             Ustawienia osoby (users) i skrzynki nadawcy (sender addresses) nadpisuja routing i
             powiadomienia; kampania moze nadpisac allowReplies i replyRouting.
         group:   { type: string, enum: [general, email, sms, replies, notion] }

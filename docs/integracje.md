@@ -216,9 +216,11 @@ Gdy nikt nie pisał, odpowiedź znanego odbiorcy trafia do jego nieprzypisanego 
 spoza bazy tworzy wątek „nieznany nadawca” — oba w kolejce administratora.
 
 **Rezygnacja.** Odpowiedź złożona z samego słowa z `SMS_OPTOUT_KEYWORDS` (domyślnie
-`STOP,NIE,REZYGNUJE`, bez rozróżniania wielkości liter i polskich znaków) wypisuje odbiorcę
+`STOP,REZYGNUJE`, bez rozróżniania wielkości liter i polskich znaków) wypisuje odbiorcę
 z SMS-ów. Kolejne kampanie pomijają ten kanał, a odpowiedź z aplikacji nim nie wyjdzie.
 Administrator może cofnąć rezygnację w wątku (np. STOP wysłany przez pomyłkę).
+Słowa „NIE” celowo nie ma na liście domyślnej: rodzic odpowiadający „Nie” na pytanie ze
+szkoły nie chce się wypisywać.
 
 ### 4.5. Atrapa SMSPlanet (`smsplanet-mock`, port 8026)
 
