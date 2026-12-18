@@ -28,6 +28,8 @@ export type DraftSnapshot = {
 	/** Sent according to contact preferences; channels are then the backup route. */
 	respectPreferences?: boolean;
 	senderId?: string;
+	/** Recipients may answer (the inbox); undefined = the school's default. */
+	allowReplies?: boolean;
 	selection: {
 		groupIds: readonly string[];
 		recipientIds: readonly string[];
@@ -49,6 +51,7 @@ export function draftFingerprint(d: DraftSnapshot): string {
 	];
 	// Appended only when on, so fingerprints of ordinary drafts stay as they were.
 	if (d.respectPreferences) parts.push('respect-preferences');
+	if (d.allowReplies !== undefined) parts.push(d.allowReplies ? 'replies' : 'no-replies');
 	return JSON.stringify(parts);
 }
 

@@ -41,6 +41,9 @@ export const errorCodes = [
 	'address_exists',
 	'provider_rejected',
 	'not_supported',
+	'conflict',
+	'no_channel',
+	'opted_out',
 	'internal'
 ] as const;
 

@@ -557,3 +557,33 @@ func isUUID(s string) bool {
 	}
 	return true
 }
+
+// SimulationAddresses returns, for the DRY_RUN answer simulator, the
+// recipient's contact on channel and the address they would answer to: the
+// conversation's reply address for e-mail, the 2WAY number for SMS.
+func (s *PGStore) SimulationAddresses(ctx context.Context, convID string, ch providers.Channel, d SendDefaults) (from, to string, err error) {
+	if !isUUID(convID) {
+		return "", "", ErrNotFound
+	}
+	var email, phone, token *string
+	err = s.pool.QueryRow(ctx, `
+		SELECT r.email, r.phone, (SELECT t.token FROM reply_tokens t WHERE t.conversation_id = c.id
+		                          ORDER BY t.created_at DESC LIMIT 1)
+		FROM conversations c JOIN recipients r ON r.id = c.recipient_id WHERE c.id = $1`, convID).Scan(&email, &phone, &token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("simulation addresses: %w", err)
+	}
+	switch {
+	case ch == providers.ChannelEmail && email != nil:
+		if token != nil && d.ReplyDomain != "" {
+			to = ReplyAddress(*token, d.ReplyDomain)
+		}
+		return *email, to, nil
+	case ch == providers.ChannelSMS && phone != nil:
+		return *phone, d.SMSFrom, nil
+	}
+	return "", "", ErrNoChannel
+}

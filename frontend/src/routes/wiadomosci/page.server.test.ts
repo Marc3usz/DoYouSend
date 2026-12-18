@@ -60,7 +60,8 @@ describe('wiadomosci load', () => {
 			copyFailed: false,
 			people: null,
 			pickerPageSize: 10,
-			senders: null
+			senders: null,
+			replies: null
 		});
 	});
 

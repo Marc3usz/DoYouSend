@@ -65,7 +65,7 @@
 		mailpit: 'inbox',
 		sendgrid: 'send',
 		fake: 'file-text',
-		smsapi: 'smartphone'
+		smsplanet: 'smartphone'
 	};
 
 	let formEl = $state<HTMLFormElement | null>(null);
@@ -293,7 +293,12 @@
 				typeof typedHost === 'string'
 					? typedHost.trim() || undefined
 					: stored('smtp_host') || undefined;
-			const next = { dryRun, emailProvider, smsProvider, smtpHost };
+			const typedBase = formData.get('smsplanet_base_url');
+			const smsBaseUrl =
+				typeof typedBase === 'string'
+					? typedBase.trim() || undefined
+					: stored('smsplanet_base_url') || undefined;
+			const next = { dryRun, emailProvider, smsProvider, smtpHost, smsBaseUrl };
 			if (phraseConfirmed) {
 				formData.set('confirm', CONFIRM_PHRASE);
 			} else if (settings && turnsRealSendingOn(settings, next)) {
@@ -411,12 +416,19 @@
 
 			{#if (layout.sms.byProvider[smsProvider] ?? []).length > 0}
 				<div class="subsection">
-					<h3>SMSAPI</h3>
+					<h3>SMSPlanet</h3>
 					<div class="grid">
 						{#each layout.sms.byProvider[smsProvider] ?? [] as key (key)}{@render field(key)}{/each}
 					</div>
 				</div>
 			{/if}
+
+			<div class="subsection">
+				<h3>Nadawca</h3>
+				<div class="grid">
+					{#each layout.sms.senders as key (key)}{@render field(key)}{/each}
+				</div>
+			</div>
 
 			<div class="subsection">
 				<h3>Koszty i limity</h3>
@@ -426,7 +438,33 @@
 			</div>
 		</section>
 
-		<!-- 4. Notion -->
+		<!-- 4. Replies -->
+		<section class="card" aria-labelledby="replies-heading">
+			<header class="section-head">
+				<h2 id="replies-heading"><Icon name="inbox" size={18} /> Odpowiedzi</h2>
+			</header>
+			<p class="hint">
+				Odpowiedzi rodziców i uczniów trafiają do Skrzynki w aplikacji. Ustawienia poniżej są
+				domyślne dla szkoły; adres nadawcy, użytkownik i pojedyncza wysyłka mogą je zmienić.
+			</p>
+			<div class="grid">
+				{#each layout.replies.policy as key (key)}{@render field(key)}{/each}
+			</div>
+			<div class="subsection">
+				<h3>Odpowiedzi e-mail</h3>
+				<div class="grid">
+					{#each layout.replies.email as key (key)}{@render field(key)}{/each}
+				</div>
+			</div>
+			<div class="subsection">
+				<h3>Odpowiedzi SMS</h3>
+				<div class="grid">
+					{#each layout.replies.sms as key (key)}{@render field(key)}{/each}
+				</div>
+			</div>
+		</section>
+
+		<!-- 5. Notion -->
 		<details class="card notion">
 			<summary>
 				<span class="section-title"

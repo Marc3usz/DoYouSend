@@ -46,8 +46,17 @@ describe('nextPath', () => {
 });
 
 describe('navLinks', () => {
-	it('shows a sender only the composer', () => {
-		expect(navLinks(user('sender')).map((l) => l.href)).toEqual(['/wiadomosci', '/historia']);
+	it('shows a sender the composer, the inbox and the history', () => {
+		expect(navLinks(user('sender')).map((l) => l.href)).toEqual([
+			'/wiadomosci',
+			'/skrzynka',
+			'/historia'
+		]);
+	});
+	it('lets a sender open the inbox and a thread', () => {
+		expect(canOpen(user('sender'), '/skrzynka')).toBe('ok');
+		expect(canOpen(user('sender'), '/skrzynka/1')).toBe('ok');
+		expect(canOpen(null, '/skrzynka')).toBe('login');
 	});
 	it('shows an admin the panel and the sender addresses', () => {
 		const hrefs = navLinks(user('admin')).map((l) => l.href);

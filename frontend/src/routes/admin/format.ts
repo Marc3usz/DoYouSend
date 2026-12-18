@@ -187,7 +187,8 @@ const providerNames: Record<string, string> = {
 	fake: 'testowy',
 	mailpit: 'Mailpit',
 	sendgrid: 'SendGrid',
-	smsapi: 'SMSAPI'
+	smsapi: 'SMSAPI',
+	smsplanet: 'SMSPlanet'
 };
 
 const sourceNames: Record<string, string> = {

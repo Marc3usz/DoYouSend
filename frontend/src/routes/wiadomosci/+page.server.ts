@@ -1,6 +1,7 @@
 import { getBatch } from '$lib/api/batches';
 import { listGroups, type Group } from '$lib/api/groups';
 import { lookupNames, lookupRecipients } from '$lib/api/recipients';
+import { replySettings } from '$lib/api/conversations';
 import { mySenders } from '$lib/api/senders';
 import { channelModeOf, type ChannelMode } from '$lib/format/batches';
 import type { PageServerLoad } from './$types';
@@ -35,6 +36,8 @@ export const load: PageServerLoad = async ({ url, fetch }) => {
 	const people = lookupRecipients({ limit: PICKER_PAGE_SIZE }, fetch).catch(() => null);
 	// Without the list the picker is hidden and the backend uses its default sender.
 	const senders = mySenders(fetch).catch(() => null);
+	// Without it the composer still lets the user decide; the hint is just less precise.
+	const replies = replySettings(fetch).catch(() => null);
 	let groups: Group[] = [];
 	let groupsFailed = false;
 	try {
@@ -98,6 +101,7 @@ export const load: PageServerLoad = async ({ url, fetch }) => {
 		copyFailed,
 		people: await people,
 		pickerPageSize: PICKER_PAGE_SIZE,
-		senders: await senders
+		senders: await senders,
+		replies: await replies
 	};
 };

@@ -91,6 +91,8 @@
 	// "Wedle preferencji": everyone with a preference gets their channel and
 	// targetChannels become the backup route for the others.
 	let respectPreferences = $state(untrack(() => data.initialDraft?.respectPreferences ?? false));
+	// Whether recipients may answer: the school's default, changeable per message.
+	let allowReplies = $state(untrack(() => data.replies?.allowRepliesDefault ?? true));
 	// Which channels the batch may use at all, for the form, preview and checks.
 	const mayEmail = $derived(respectPreferences || channelMode !== 'sms');
 	const maySMS = $derived(respectPreferences || channelMode !== 'email');
@@ -218,6 +220,7 @@
 			channels: targetChannels,
 			respectPreferences,
 			senderId: requestSenderId,
+			allowReplies,
 			selection: {
 				groupIds: selectedGroupIds,
 				recipientIds: selectedRecipientIds,
@@ -341,6 +344,7 @@
 					channels: [...draft.channels],
 					...(draft.respectPreferences ? { respectPreferences: true } : {}),
 					...(draft.senderId ? { senderId: draft.senderId } : {}),
+					...(draft.allowReplies !== undefined ? { allowReplies: draft.allowReplies } : {}),
 					selection: {
 						groupIds: [...draft.selection.groupIds],
 						recipientIds: [...draft.selection.recipientIds],
@@ -585,6 +589,32 @@
 						</p>
 					</div>
 				{/if}
+
+				<div class="field replies">
+					<label class="check">
+						<input type="checkbox" bind:checked={allowReplies} aria-describedby="replies-hint" />
+						Odbiorcy mogą odpowiedzieć
+					</label>
+					<p id="replies-hint" class="hint">
+						{#if !allowReplies}
+							Odpowiedzi nie trafią do aplikacji{maySMS
+								? '; SMS wyjdzie z nazwy nadawcy, bez możliwości odpowiedzi'
+								: ''}.
+						{:else if data.replies && !data.replies.smsReplies && maySMS && (!mayEmail || !data.replies.emailReplies)}
+							Na SMS nie da się odpowiedzieć — szkoła nie ma skonfigurowanego numeru do odpowiedzi.
+							{mayEmail ? 'Odpowiedzi e-mail trafią prosto do skrzynki nadawcy.' : ''}
+						{:else}
+							Odpowiedzi trafią do Twojej
+							<a href="/skrzynka">Skrzynki</a>{data.replies &&
+							mayEmail &&
+							!data.replies.emailReplies
+								? ' (SMS); odpowiedzi e-mail — prosto do skrzynki nadawcy'
+								: ''}{data.replies && maySMS && !data.replies.smsReplies
+								? ' (e-mail); na SMS nie da się odpowiedzieć'
+								: ''}.
+						{/if}
+					</p>
+				</div>
 			</section>
 
 			<!-- 2. Subject and body -->
@@ -1252,6 +1282,12 @@
 </dialog>
 
 <style>
+	.replies .check {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-weight: 500;
+	}
 	.copy-banner {
 		display: flex;
 		align-items: flex-start;

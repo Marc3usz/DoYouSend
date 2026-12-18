@@ -32,7 +32,7 @@ const current: Settings = {
 	items: [
 		item({}),
 		item({ key: 'sms_price_per_part_pln', kind: 'price', value: '0.08', source: 'panel' }),
-		item({ key: 'sms_api_key', kind: 'secret', value: null, set: true, source: 'panel' }),
+		item({ key: 'smsplanet_api_token', kind: 'secret', value: null, set: true, source: 'panel' }),
 		item({ key: 'sendgrid_api_key', kind: 'secret', value: null, set: false, source: 'default' }),
 		item({ key: 'dry_run', group: 'general', kind: 'bool', value: 'true' })
 	]
@@ -51,7 +51,7 @@ describe('collectChanges', () => {
 				sms_sender_name: 'SZKOLA-TEST',
 				sms_price_per_part_pln: ' 0.09 ',
 				dry_run: 'true',
-				sms_api_key: '',
+				smsplanet_api_token: '',
 				sendgrid_api_key: ''
 			}),
 			current
@@ -62,13 +62,13 @@ describe('collectChanges', () => {
 		const got = collectChanges(
 			form({
 				sendgrid_api_key: ' SG.x ',
-				'reset:sms_api_key': 'on',
+				'reset:smsplanet_api_token': 'on',
 				'reset:sms_sender_name': 'on'
 			}),
 			current
 		);
 		// sms_sender_name comes from .env: there is nothing to reset.
-		expect(got).toEqual({ sendgrid_api_key: 'SG.x', sms_api_key: null });
+		expect(got).toEqual({ sendgrid_api_key: 'SG.x', smsplanet_api_token: null });
 	});
 	it('drops an emptied address instead of sending an empty string', () => {
 		const withReplyTo: Settings = {
@@ -88,7 +88,9 @@ describe('collectChanges', () => {
 		});
 	});
 	it('never keeps secrets to show them again', () => {
-		expect(keptValues(form({ sms_api_key: 'secret', sms_sender_name: 'A' }), current)).toEqual({
+		expect(
+			keptValues(form({ smsplanet_api_token: 'secret', sms_sender_name: 'A' }), current)
+		).toEqual({
 			sms_sender_name: 'A'
 		});
 	});
@@ -147,16 +149,26 @@ describe('turnsRealSendingOn', () => {
 			turnsRealSendingOn(off, { dryRun: false, emailProvider: 'sendgrid', smsProvider: 'fake' })
 		).toBe(true);
 		expect(
-			turnsRealSendingOn(off, { dryRun: false, emailProvider: 'mailpit', smsProvider: 'smsapi' })
+			turnsRealSendingOn(off, { dryRun: false, emailProvider: 'mailpit', smsProvider: 'smsplanet' })
 		).toBe(true);
 	});
 	it('is false in test mode or with local providers only', () => {
 		expect(
-			turnsRealSendingOn(off, { dryRun: true, emailProvider: 'sendgrid', smsProvider: 'smsapi' })
+			turnsRealSendingOn(off, { dryRun: true, emailProvider: 'sendgrid', smsProvider: 'smsplanet' })
 		).toBe(false);
 		expect(
 			turnsRealSendingOn(off, { dryRun: false, emailProvider: 'mailpit', smsProvider: 'fake' })
 		).toBe(false);
+	});
+	it('treats the local SMSPlanet mock as test sending', () => {
+		const mock = { dryRun: false, emailProvider: 'mailpit', smsProvider: 'smsplanet' };
+		expect(turnsRealSendingOn(off, { ...mock, smsBaseUrl: 'http://localhost:8026' })).toBe(false);
+		expect(turnsRealSendingOn(off, { ...mock, smsBaseUrl: 'http://smsplanet-mock:8026' })).toBe(
+			false
+		);
+		expect(turnsRealSendingOn(off, { ...mock, smsBaseUrl: 'https://api2.smsplanet.pl' })).toBe(
+			true
+		);
 	});
 	it('is false when real sending is already on', () => {
 		expect(

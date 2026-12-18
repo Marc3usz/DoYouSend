@@ -161,6 +161,7 @@ describe('idempotencyFor', () => {
 		['body', { body: 'Treść ' }],
 		['channels', { channels: ['sms'] }],
 		['sender', { senderId: 'own' }],
+		['reply setting', { allowReplies: false }],
 		['selection', { selection: { groupIds: ['g1'], recipientIds: [], excludedRecipientIds: [] } }]
 	])('gets a new key when the %s changes', (_, change) => {
 		const first = idempotencyFor(null, draft, makeKey);

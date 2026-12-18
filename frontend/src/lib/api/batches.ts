@@ -19,6 +19,8 @@ export type BatchRequest = {
 	respectPreferences?: boolean;
 	/** An id from GET /me/senders; omitted means that list's defaultId. */
 	senderId?: string;
+	/** Whether recipients may answer; omitted means the school's default. */
+	allowReplies?: boolean;
 	selection: RecipientSelection;
 };
 
@@ -48,6 +50,10 @@ export type BatchSummary = {
 	lastRetryAt?: string | null;
 	/** null for batches recorded before the sender was stored. */
 	from?: BatchFrom | null;
+	/** Recipients could answer; their answers are in the inbox. */
+	allowReplies?: boolean;
+	/** Answers received to this batch. */
+	replyCount?: number;
 };
 
 export type BatchPage = { items: BatchSummary[]; total: number };

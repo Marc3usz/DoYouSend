@@ -41,6 +41,7 @@ export function navLinks(user: User | null): NavLink[] {
 	if (!user) return [];
 	const links: NavLink[] = [
 		{ href: '/wiadomosci', label: 'Nowa wiadomość' },
+		{ href: '/skrzynka', label: 'Skrzynka' },
 		{ href: '/historia', label: 'Historia' }
 	];
 	if (user.role === 'admin') {

@@ -11,6 +11,7 @@ export const groupLabels: Record<SettingItem['group'], string> = {
 	general: 'Tryb wysyłki',
 	email: 'E-mail',
 	sms: 'SMS',
+	replies: 'Odpowiedzi',
 	notion: 'Import odbiorców z Notion'
 };
 
@@ -66,16 +67,35 @@ export const settingLabels: Record<string, Label> = {
 	sendgrid_sender_country: { label: 'Kraj' },
 	sms_provider: {
 		label: 'Operator SMS',
-		hint: 'fake = SMS-y tylko w historii, smsapi = prawdziwa bramka.'
+		hint: 'fake = SMS-y tylko w historii, smsplanet = prawdziwa bramka SMSPlanet.'
 	},
-	sms_api_key: { label: 'Token API SMSAPI' },
+	smsplanet_api_token: {
+		label: 'Token API SMSPlanet',
+		hint: 'Z panelu SMSPlanet: Ustawienia → API. Uprawnienia do wysyłki i odczytu salda.'
+	},
+	smsplanet_base_url: {
+		label: 'Adres API SMSPlanet',
+		hint: 'Pusty = produkcyjne API. Lokalnie atrapa: http://localhost:8026 (w Dockerze http://smsplanet-mock:8026).'
+	},
+	smsplanet_webhook_key: {
+		label: 'Klucz podpisu powiadomień o doręczeniu',
+		hint: 'Z panelu SMSPlanet (Webhooki). Pusty = statusy doręczeń SMS wyłączone.'
+	},
+	smsplanet_inbound_token: {
+		label: 'Sekret adresu odpowiedzi SMS',
+		hint: 'Bramka przekazuje odpowiedzi na https://<adres API>/providers/sms/smsplanet/inbound/<sekret>. Pusty = odpowiedzi SMS nie są przyjmowane.'
+	},
+	sms_two_way_number: {
+		label: 'Numer do odpowiedzi (2WAY)',
+		hint: 'SMS-y, na które można odpowiedzieć, wychodzą z tego numeru, np. +48500100199. Pusty = na SMS nie da się odpowiedzieć.'
+	},
 	sms_sender_name: {
-		label: 'Nazwa nadawcy SMS',
-		hint: 'Musi być zarejestrowana w SMSAPI (do 11 znaków).'
+		label: 'Nazwa nadawcy SMS bez odpowiedzi',
+		hint: 'Dla wysyłek z wyłączonymi odpowiedziami. Musi być zarejestrowana w bramce (do 11 znaków).'
 	},
 	sms_test_mode: {
-		label: 'Tryb testowy SMSAPI',
-		hint: 'SMSAPI przyjmuje wiadomość, ale jej nie wysyła.'
+		label: 'Tryb testowy bramki',
+		hint: 'Bramka sprawdza wiadomość, ale jej nie wysyła.'
 	},
 	sms_price_per_part_pln: {
 		label: 'Cena części SMS (zł)',
@@ -85,9 +105,57 @@ export const settingLabels: Record<string, Label> = {
 		label: 'Maksymalna liczba części SMS (0 = bez limitu)',
 		hint: 'Dłuższa wiadomość nie zostanie wysłana SMS-em — treść nigdy nie jest skracana.'
 	},
-	smsapi_dlr_token: {
-		label: 'Token raportów doręczeń SMSAPI',
-		hint: 'Pusty = raporty doręczeń wyłączone.'
+	sms_chunk_size: {
+		label: 'Numerów w jednym zapytaniu do bramki',
+		hint: 'Ta sama treść do wielu osób idzie jednym zapytaniem. 1 = każdy numer osobno.'
+	},
+	app_url: {
+		label: 'Adres aplikacji',
+		hint: 'Do linków w powiadomieniach o odpowiedziach, np. https://doyousend.szkola.pl'
+	},
+	allow_replies_default: {
+		label: 'Odbiorcy mogą odpowiadać (domyślnie)',
+		hint: 'Zaznaczenie w kreatorze wiadomości; wysyłający może je zmienić dla każdej wysyłki.'
+	},
+	reply_routing_default: {
+		label: 'Gdzie trafiają odpowiedzi e-mail',
+		hint: 'Domyślnie dla całej szkoły. Adres nadawcy i ustawienia użytkownika mogą to zmienić.'
+	},
+	notify_on_reply_default: {
+		label: 'Powiadomienie o odpowiedzi',
+		hint: 'E-mail do opiekuna rozmowy, gdy ktoś odpowie (dla odpowiedzi SMS i gdy kopia nie idzie do skrzynki).'
+	},
+	inbound_email_domain: {
+		label: 'Domena odpowiedzi e-mail',
+		hint: 'Domena z rekordem MX na SendGrid Inbound Parse, np. odpowiedzi.szkola.pl. Pusta = odpowiedzi idą prosto do skrzynki nadawcy.'
+	},
+	inbound_email_token: {
+		label: 'Sekret adresu Inbound Parse',
+		hint: 'SendGrid wysyła odpowiedzi na https://<adres API>/providers/email/sendgrid/inbound/<sekret>.'
+	},
+	inbound_spam_threshold: {
+		label: 'Próg spamu (0 = przyjmuj wszystko)',
+		hint: 'Odpowiedzi z wyższym wynikiem spamu SendGrid są pomijane.'
+	},
+	reply_window_days: {
+		label: 'Okno dopasowania odpowiedzi e-mail (dni)',
+		hint: 'Odpowiedź bez znacznika rozmowy trafia do ostatniej rozmowy z tym adresem z tylu dni.'
+	},
+	sms_reply_window_days: {
+		label: 'Okno dopasowania odpowiedzi SMS (dni)',
+		hint: 'Odpowiedź SMS trafia do rozmowy, z której ostatnio wysłano SMS na ten numer w tylu dniach.'
+	},
+	sms_ambiguous_reply: {
+		label: 'Gdy pod numer pisało ostatnio kilka osób',
+		hint: 'Odpowiedź SMS nie mówi, do kogo jest. Ostatni nadawca albo kolejka administratora.'
+	},
+	sms_optout_keywords: {
+		label: 'Słowa rezygnacji z SMS',
+		hint: 'Odpowiedź złożona tylko z jednego z nich wypisuje z SMS-ów, np. STOP, NIE.'
+	},
+	admin_reassign_on_reply: {
+		label: 'Odpowiedź administratora przejmuje rozmowę',
+		hint: 'Wyłączone: administrator odpowiada, ale opiekunem zostaje nauczyciel.'
 	},
 	notion_token: {
 		label: 'Token integracji Notion',
@@ -110,7 +178,21 @@ export const settingLabels: Record<string, Label> = {
 /** Polish names of the choices of enum settings; unknown values show as they are. */
 export const optionLabels: Record<string, Record<string, string>> = {
 	email_provider: { mailpit: 'Mailpit', sendgrid: 'SendGrid' },
-	sms_provider: { fake: 'Testowa bramka', smsapi: 'SMSAPI' },
+	sms_provider: { fake: 'Testowa bramka', smsplanet: 'SMSPlanet' },
+	reply_routing_default: {
+		app_only: 'Tylko w aplikacji',
+		app_and_mailbox: 'W aplikacji i kopia do skrzynki nadawcy',
+		mailbox_only: 'Tylko w skrzynce nadawcy (bez aplikacji)'
+	},
+	notify_on_reply_default: {
+		none: 'Bez powiadomień',
+		notice: 'Krótkie powiadomienie z linkiem',
+		full_copy: 'Pełna treść odpowiedzi'
+	},
+	sms_ambiguous_reply: {
+		last_sender: 'Do ostatniego nadawcy',
+		admin_queue: 'Do kolejki administratora'
+	},
 	sendgrid_region: { global: 'Globalny', eu: 'Unia Europejska' },
 	email_sender_default: { own: 'Własny adres wysyłającego', shared: 'Wspólny adres szkoły' }
 };
@@ -125,7 +207,8 @@ export const providerDescriptions: Record<string, string> = {
 	sendgrid:
 		'Prawdziwa wysyłka e-maili przez SendGrid. Wymaga klucza API i zweryfikowanego nadawcy.',
 	fake: 'SMS-y są tylko zapisywane w historii. Nic nie trafia na telefony.',
-	smsapi: 'Prawdziwa wysyłka przez bramkę SMSAPI. Wymaga tokenu API i nazwy nadawcy.'
+	smsplanet:
+		'Prawdziwa wysyłka przez SMSPlanet. Wymaga tokenu API; odpowiedzi — numeru 2WAY i webhooków.'
 };
 
 /**
@@ -155,11 +238,35 @@ export const layout = {
 		]
 	},
 	sms: {
+		senders: ['sms_two_way_number', 'sms_sender_name'],
 		common: ['sms_price_per_part_pln', 'sms_max_parts'],
 		byProvider: {
 			fake: [],
-			smsapi: ['sms_api_key', 'sms_sender_name', 'sms_test_mode', 'smsapi_dlr_token']
+			smsplanet: [
+				'smsplanet_api_token',
+				'smsplanet_base_url',
+				'sms_test_mode',
+				'smsplanet_webhook_key',
+				'smsplanet_inbound_token',
+				'sms_chunk_size'
+			]
 		} as Record<string, string[]>
+	},
+	replies: {
+		policy: [
+			'allow_replies_default',
+			'reply_routing_default',
+			'notify_on_reply_default',
+			'admin_reassign_on_reply',
+			'app_url'
+		],
+		email: [
+			'inbound_email_domain',
+			'inbound_email_token',
+			'inbound_spam_threshold',
+			'reply_window_days'
+		],
+		sms: ['sms_reply_window_days', 'sms_ambiguous_reply', 'sms_optout_keywords']
 	},
 	notion: ['notion_token', 'notion_database_id', 'notion_data_source_id', 'notion_property_map']
 };
@@ -172,13 +279,17 @@ export const placedKeys = new Set<string>([
 	...layout.email.common,
 	...Object.values(layout.email.byProvider).flat(),
 	...layout.email.sendgridAddress,
+	...layout.sms.senders,
 	...layout.sms.common,
 	...Object.values(layout.sms.byProvider).flat(),
+	...layout.replies.policy,
+	...layout.replies.email,
+	...layout.replies.sms,
 	...layout.notion
 ]);
 
 /** The providers that reach real people. */
-export const realProviders = { email: 'sendgrid', sms: 'smsapi' } as const;
+export const realProviders = { email: 'sendgrid', sms: 'smsplanet' } as const;
 
 export type SendingChoice = {
 	dryRun: boolean;
@@ -186,6 +297,8 @@ export type SendingChoice = {
 	smsProvider: string;
 	/** The SMTP server for the "mailpit" provider; left out means a local one. */
 	smtpHost?: string;
+	/** The SMSPlanet API address; empty or left out means the real one. */
+	smsBaseUrl?: string;
 };
 
 /**
@@ -194,7 +307,9 @@ export type SendingChoice = {
  */
 export function isLocalHost(host: string): boolean {
 	const h = host.trim().toLowerCase();
-	if (h === 'localhost' || h === 'mailpit' || h.endsWith('.localhost')) return true;
+	if (h === 'localhost' || h === 'mailpit' || h === 'smsplanet-mock' || h.endsWith('.localhost')) {
+		return true;
+	}
 	const ip = h.replace(/^\[|\]$/g, '');
 	return ip === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip);
 }
@@ -210,7 +325,14 @@ export function sendsExternally(c: SendingChoice): boolean {
 	if (c.emailProvider === 'mailpit' && c.smtpHost !== undefined && !isLocalHost(c.smtpHost)) {
 		return true;
 	}
-	return c.smsProvider === realProviders.sms;
+	if (c.smsProvider !== realProviders.sms) return false;
+	// The local SMSPlanet mock reaches nobody; anything else (or no address) is the real API.
+	if (!c.smsBaseUrl) return true;
+	try {
+		return !isLocalHost(new URL(c.smsBaseUrl).hostname);
+	} catch {
+		return true;
+	}
 }
 
 /**
@@ -371,6 +493,21 @@ function fieldText(key: string): string {
 			return 'Podaj adres e-mail, np. sekretariat@example.test, albo zostaw puste.';
 		case 'email_from':
 			return 'Podaj adres, np. Szkoła <sekretariat@example.test>.';
+		case 'sms_two_way_number':
+			return 'Podaj numer telefonu, np. +48500100199, albo zostaw puste.';
+		case 'smsplanet_base_url':
+		case 'app_url':
+			return 'Podaj adres zaczynający się od http:// albo https://.';
+		case 'inbound_email_domain':
+			return 'Podaj samą domenę, np. odpowiedzi.szkola.pl.';
+		case 'sms_chunk_size':
+		case 'reply_window_days':
+		case 'sms_reply_window_days':
+			return 'Podaj liczbę całkowitą od 1 do 1000.';
+		case 'inbound_spam_threshold':
+			return 'Podaj liczbę całkowitą od 0 do 1000.';
+		case 'sms_optout_keywords':
+			return 'Podaj co najmniej jedno słowo, np. STOP, NIE.';
 		case 'notion_database_id':
 		case 'notion_data_source_id':
 			return 'Wklej link skopiowany z Notion albo identyfikator (32 znaki).';

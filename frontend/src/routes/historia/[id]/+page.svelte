@@ -2,7 +2,14 @@
 	import { getBatch, retryBatch, type BatchDetail } from '$lib/api/batches';
 	import { errorBody } from '$lib/api/errors';
 	import { batchModeText, batchTitle, channelModeOf, usesChannel } from '$lib/format/batches';
-	import { costText, dateTimeText, plural, recipientsText, smsText } from '$lib/format/text';
+	import {
+		costText,
+		dateTimeText,
+		plural,
+		recipientsText,
+		repliesText,
+		smsText
+	} from '$lib/format/text';
 	import type { DeliveryStatus } from '$lib/api/batches';
 	import Icon from '$lib/components/Icon.svelte';
 	import { askConfirm, toast } from '$lib/components/feedback.svelte';
@@ -248,6 +255,18 @@
 			{#if usesSms}
 				<dt>SMS</dt>
 				<dd>{smsText(batch.totalSmsParts)}, {costText(batch.costMilli)}</dd>
+			{/if}
+			{#if batch.allowReplies !== undefined}
+				<dt>Odpowiedzi</dt>
+				<dd>
+					{#if !batch.allowReplies}
+						wyłączone dla tej wysyłki
+					{:else if (batch.replyCount ?? 0) > 0}
+						<a href="/skrzynka">{repliesText(batch.replyCount ?? 0)} w skrzynce</a>
+					{:else}
+						jeszcze nikt nie odpowiedział
+					{/if}
+				</dd>
 			{/if}
 			{#if (batch.retryCount ?? 0) > 0}
 				<dt>Ponowienia</dt>

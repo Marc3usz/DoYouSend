@@ -16,6 +16,9 @@ export const recipientsText = (n: number) =>
 	`${n} ${plural(n, 'odbiorca', 'odbiorcy', 'odbiorców')}`;
 
 /** "1 osoba", "2 osoby", "5 osób". */
+export const repliesText = (n: number) =>
+	`${n} ${plural(n, 'odpowiedź', 'odpowiedzi', 'odpowiedzi')}`;
+
 export const peopleText = (n: number) => `${n} ${plural(n, 'osoba', 'osoby', 'osób')}`;
 
 const MILLI_PER_ZLOTY = 1000;

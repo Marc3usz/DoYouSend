@@ -142,7 +142,7 @@ export function sendingConfig(fetch?: typeof globalThis.fetch): Promise<SendingC
 /** A setting of the sending configuration (SettingItem, ADR-0018). */
 export type SettingItem = {
 	key: string;
-	group: 'general' | 'email' | 'sms' | 'notion';
+	group: 'general' | 'email' | 'sms' | 'replies' | 'notion';
 	kind: 'text' | 'bool' | 'enum' | 'secret' | 'price' | 'port' | 'address' | 'int';
 	options?: string[];
 	/** null for secrets: only `set` says whether one is stored. */
@@ -197,7 +197,7 @@ export type SmsProfile = {
 	userType: string;
 };
 
-/** GET /admin/providers/sms/profile: fetches live points balance and account info from SMSAPI. */
+/** GET /admin/providers/sms/profile: fetches live points balance and account info from the SMS gateway. */
 export function smsProfile(fetch?: typeof globalThis.fetch): Promise<SmsProfile> {
 	return api<SmsProfile>('/admin/providers/sms/profile', { fetch });
 }
@@ -231,7 +231,7 @@ export type SmsUsage = {
 	failedParts: number;
 	inFlightMessages: number;
 	inFlightParts: number;
-	/** "Sent" under DRY_RUN, by the fake gateway or in SMSAPI test mode: never billed. */
+	/** "Sent" under DRY_RUN, by the fake gateway or in the gateway's test mode: never billed. */
 	simulatedMessages?: number;
 	simulatedParts?: number;
 };

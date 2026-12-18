@@ -195,6 +195,9 @@ type Admin struct {
 	audit  func(ctx context.Context, action, entityID string)
 	// DryRun enables the answer simulator (nothing real is sent then).
 	DryRun func() bool
+	// Addresses finds, for a simulated answer in a conversation, the
+	// recipient's address or number and where they would answer to.
+	Addresses func(ctx context.Context, conversationID, channel string) (from, to string, err error)
 }
 
 // NewAdmin returns the admin handlers; audit records a reprocess.
@@ -216,11 +219,14 @@ func (a *Admin) Register(mux *http.ServeMux, guard func(http.HandlerFunc) http.H
 }
 
 type simulateJSON struct {
-	Channel string `json:"channel"`
-	From    string `json:"from"`
-	To      string `json:"to"`
-	Subject string `json:"subject"`
-	Text    string `json:"text"`
+	// ConversationID answers as the conversation's recipient: from and to are
+	// filled in from it.
+	ConversationID string `json:"conversationId"`
+	Channel        string `json:"channel"`
+	From           string `json:"from"`
+	To             string `json:"to"`
+	Subject        string `json:"subject"`
+	Text           string `json:"text"`
 }
 
 // simulate stores a made-up answer as if a provider had sent it, so the whole
@@ -235,6 +241,15 @@ func (a *Admin) simulate(w http.ResponseWriter, r *http.Request) {
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, httpx.ErrorBody{Code: "invalid_request", Message: "expected JSON"})
 		return
+	}
+	if req.ConversationID != "" && a.Addresses != nil {
+		from, to, err := a.Addresses(r.Context(), req.ConversationID, req.Channel)
+		if err != nil {
+			httpx.Error(w, http.StatusNotFound, httpx.ErrorBody{Code: "not_found",
+				Message: "conversation not found or the recipient has no contact on this channel"})
+			return
+		}
+		req.From, req.To = from, to
 	}
 	req.From, req.To, req.Text = strings.TrimSpace(req.From), strings.TrimSpace(req.To), strings.TrimSpace(req.Text)
 	if strings.ContainsAny(req.From+req.To+req.Subject, "\r\n") {

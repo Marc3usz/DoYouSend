@@ -27,8 +27,20 @@ type HandlerOptions struct {
 	// Queued wakes the outbox after a reply was stored.
 	Queued func()
 	// Audit records an administrator's change (reassignment, opt-out).
-	Audit  func(ctx context.Context, action, entityType, entityID string, details map[string]any)
-	Logger *slog.Logger
+	Audit func(ctx context.Context, action, entityType, entityID string, details map[string]any)
+	// Composer tells the message composer what replies will do by default.
+	Composer func() ComposerSettings
+	Logger   *slog.Logger
+}
+
+// ComposerSettings is what the composer shows about replies.
+type ComposerSettings struct {
+	// AllowRepliesDefault preselects "recipients may answer".
+	AllowRepliesDefault bool `json:"allowRepliesDefault"`
+	// EmailReplies: answers to e-mails reach the app (an inbound domain is set up).
+	EmailReplies bool `json:"emailReplies"`
+	// SMSReplies: SMS go from a 2WAY number, so answers reach the app.
+	SMSReplies bool `json:"smsReplies"`
 }
 
 // Handler serves /api/conversations and the opt-out of a recipient.
@@ -58,6 +70,7 @@ func NewHandler(store *PGStore, o HandlerOptions) *Handler {
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/conversations", h.list)
 	mux.HandleFunc("GET /api/conversations/unread-count", h.unread)
+	mux.HandleFunc("GET /api/conversations/settings", h.composer)
 	mux.HandleFunc("GET /api/conversations/{id}", h.get)
 	mux.HandleFunc("PATCH /api/conversations/{id}", h.update)
 	mux.HandleFunc("POST /api/conversations/{id}/read", h.read)
@@ -159,6 +172,17 @@ func (h *Handler) unread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]int{"count": n})
+}
+
+func (h *Handler) composer(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.caller(w, r); !ok {
+		return
+	}
+	var cs ComposerSettings
+	if h.o.Composer != nil {
+		cs = h.o.Composer()
+	}
+	httpx.JSON(w, http.StatusOK, cs)
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {

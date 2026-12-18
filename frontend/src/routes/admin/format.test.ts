@@ -135,10 +135,10 @@ describe('audit texts', () => {
 			detailsText(
 				entry({
 					action: 'settings_changed',
-					details: { keys: 'dry_run,sms_provider', dry_run: 'false', sms_provider: 'smsapi' }
+					details: { keys: 'dry_run,sms_provider', dry_run: 'false', sms_provider: 'smsplanet' }
 				})
 			)
-		).toBe('zmienione ustawienia: 2, tryb testowy wyłączony, operator SMS: SMSAPI');
+		).toBe('zmienione ustawienia: 2, tryb testowy wyłączony, operator SMS: SMSPlanet');
 	});
 	it('leaves unknown detail keys out instead of showing English', () => {
 		expect(detailsText(entry({ details: { somethingNew: 'x' } }))).toBe('');
@@ -190,7 +190,7 @@ describe('setupChecks', () => {
 		const checks = setupChecks({
 			...local,
 			dryRun: false,
-			sms: { provider: 'smsapi', credentialsSet: false, reportsWebhook: false }
+			sms: { provider: 'smsplanet', credentialsSet: false, reportsWebhook: false }
 		});
 		expect(checks.filter((c) => !c.ok)).toHaveLength(3);
 	});

@@ -28,6 +28,7 @@ import (
 	"github.com/Marc3usz/DoYouSend/backend/internal/platform/config"
 	"github.com/Marc3usz/DoYouSend/backend/internal/platform/database"
 	"github.com/Marc3usz/DoYouSend/backend/internal/platform/httpx"
+	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/email"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/setup"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/sms"
@@ -170,7 +171,15 @@ func main() {
 				return conversations.Caller{ID: u.ID, IsAdmin: u.IsAdmin()}, ok
 			},
 			Defaults: func() conversations.SendDefaults { return sendDefaults(settingsSvc.Current(), live) },
-			Queued:   worker.Kick,
+			Composer: func() conversations.ComposerSettings {
+				snap := settingsSvc.Current()
+				return conversations.ComposerSettings{
+					AllowRepliesDefault: snap.Flag(settings.KeyAllowRepliesDefault),
+					EmailReplies:        snap.Value(settings.KeyInboundEmailDomain) != "",
+					SMSReplies:          snap.Value(settings.KeySMSTwoWayNumber) != "",
+				}
+			},
+			Queued: worker.Kick,
 			Audit: func(ctx context.Context, action, entity, id string, details map[string]any) {
 				u, _ := iam.UserFrom(ctx)
 				iamSvc.Record(ctx, u.ID, action, entity, id, stringDetails(details))
@@ -193,6 +202,9 @@ func main() {
 			iamSvc.Record(ctx, u.ID, action, "provider_event", id, nil)
 		}, logger)
 		eventsAdmin.DryRun = func() bool { return live.Config().DryRun }
+		eventsAdmin.Addresses = func(ctx context.Context, convID, channel string) (string, string, error) {
+			return convStore.SimulationAddresses(ctx, convID, providers.Channel(channel), sendDefaults(settingsSvc.Current(), live))
+		}
 		eventsAdmin.Register(mux, adminOnly)
 
 		// Background work starts once this process owns the port (a second

@@ -7,12 +7,14 @@
 	import ThemeToggle from '$lib/components/ThemeToggle.svelte';
 	import Toaster from '$lib/components/Toaster.svelte';
 	import { navLinks, roleLabels } from '$lib/access';
+	import { unreadCount } from '$lib/api/conversations';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
 
 	const icons: Record<string, IconName> = {
 		'/wiadomosci': 'send',
+		'/skrzynka': 'inbox',
 		'/historia': 'history',
 		'/odbiorcy': 'users',
 		'/grupy': 'layers',
@@ -37,6 +39,24 @@
 			.map((w) => w[0]?.toUpperCase() ?? '')
 			.join('')
 	);
+
+	// Unread answers: from the page load, then checked every minute while the
+	// tab is visible, so a new answer shows without a reload.
+	let polled = $state<number | null>(null);
+	const unread = $derived(polled ?? data.unread ?? 0);
+	afterNavigate(() => (polled = null));
+	$effect(() => {
+		if (!data.user) return;
+		const timer = setInterval(async () => {
+			if (document.visibilityState !== 'visible') return;
+			try {
+				polled = await unreadCount();
+			} catch {
+				// Keep the last number; the next tick tries again.
+			}
+		}, 60_000);
+		return () => clearInterval(timer);
+	});
 
 	// The menu on narrow screens; closes itself after every navigation.
 	let menuOpen = $state(false);
@@ -92,6 +112,13 @@
 					>
 						<Icon name={icons[link.href] ?? 'chevron-right'} />
 						<span>{link.label}</span>
+						{#if link.href === '/skrzynka' && unread > 0}
+							<span class="count" title="Nieprzeczytane odpowiedzi"
+								>{unread > 99 ? '99+' : unread}<span class="visually-hidden">
+									nieprzeczytanych</span
+								></span
+							>
+						{/if}
 					</a>
 				{/each}
 			</nav>
@@ -268,6 +295,19 @@
 	}
 	nav a[aria-current='page'] :global(svg) {
 		color: var(--color-primary);
+	}
+	nav .count {
+		display: inline-grid;
+		place-items: center;
+		min-width: 1.25rem;
+		height: 1.25rem;
+		padding: 0 0.3rem;
+		border-radius: 999px;
+		background: var(--color-primary);
+		color: var(--color-on-primary, #fff);
+		font-size: var(--text-xs);
+		font-weight: 600;
+		line-height: 1;
 	}
 	/* Writing a message is the main job: its link reads as the one action. */
 	nav a.compose {

@@ -3,7 +3,7 @@
 	import type { BatchStatus } from '$lib/api/batches';
 	import Icon from '$lib/components/Icon.svelte';
 	import { batchModeText, batchTitle, channelModeOf, usesChannel } from '$lib/format/batches';
-	import { costText, dateTimeText, recipientsText } from '$lib/format/text';
+	import { costText, dateTimeText, recipientsText, repliesText } from '$lib/format/text';
 	import { batchStatusLabels, filterStatuses } from './format';
 
 	let { data }: PageProps = $props();
@@ -96,6 +96,12 @@
 							{:else if mode !== 'both'}<small>{batchModeText(batch)}</small>{/if}
 							{#if (batch.retryCount ?? 0) > 0}
 								<small>· ponawiana {batch.retryCount}×</small>
+							{/if}
+							{#if (batch.replyCount ?? 0) > 0}
+								<small class="replies"
+									>· <Icon name="corner-up-left" size={12} />
+									{repliesText(batch.replyCount ?? 0)}</small
+								>
 							{/if}
 						</span>
 					</td>

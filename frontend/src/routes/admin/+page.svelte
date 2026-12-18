@@ -122,10 +122,10 @@
 		{#if data.profile}
 			<div class="profile-box">
 				<div class="profile-header">
-					<strong>Stan konta SMSAPI</strong>
+					<strong>Stan konta SMS</strong>
 					{#if smsTest}<span class="hint">tryb testowy</span>{/if}
 					{#if lowPoints}
-						<span class="badge warning" title="Niski stan punktów SMSAPI — doładuj konto"
+						<span class="badge warning" title="Niski stan konta bramki SMS — doładuj konto"
 							><span class="dot"></span>Niski stan</span
 						>
 					{/if}
@@ -137,8 +137,8 @@
 					<dd>{data.profile.name} ({data.profile.userType})</dd>
 				</dl>
 			</div>
-		{:else if data.config?.sms.provider === 'smsapi' && !data.config?.dryRun}
-			<p class="error" role="alert">Nie udało się wczytać stanu konta SMSAPI.</p>
+		{:else if data.config?.sms.provider === 'smsplanet' && !data.config?.dryRun}
+			<p class="error" role="alert">Nie udało się wczytać stanu konta SMSPlanet.</p>
 		{/if}
 	</section>
 
@@ -237,6 +237,11 @@
 				</li>
 				<li>
 					<a href="/admin/nadawcy">Nadawcy e-maili <Icon name="arrow-right" size={14} /></a>
+				</li>
+				<li>
+					<a href="/admin/zdarzenia"
+						>Zdarzenia od operatorów <Icon name="arrow-right" size={14} /></a
+					>
 				</li>
 			</ul>
 			<p class="sub">Podłączenie prawdziwej bramki wymaga zgody opiekuna projektu.</p>
