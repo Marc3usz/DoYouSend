@@ -248,6 +248,7 @@ func (s *Service) record(ctx context.Context, d Draft) (Batch, bool, error) {
 	if d.ReplyRouting.Valid() {
 		policy.Routing = d.ReplyRouting
 	}
+	policy = policy.withSMSFrom()
 	plan.limitSMSParts(int(s.smsMaxParts.Load()))
 	parts := plan.smsParts()
 	batch, err := s.store.CreateBatch(ctx, Batch{

@@ -180,8 +180,9 @@ type RecipientStore interface {
 	// UpdateRecipient replaces the data of r.ID and returns the stored row.
 	// It fails with ErrNotFound or *DuplicateContactError.
 	UpdateRecipient(ctx context.Context, r Recipient) (Recipient, error)
-	// DeleteRecipient removes a recipient and their group memberships. It
-	// fails with ErrNotFound, or ErrRecipientInUse when a batch refers to them.
+	// DeleteRecipient removes a recipient and their group memberships; their
+	// conversations stay, detached from the person. It fails with ErrNotFound,
+	// or ErrRecipientInUse when another record still refers to them.
 	DeleteRecipient(ctx context.Context, id string) error
 }
 

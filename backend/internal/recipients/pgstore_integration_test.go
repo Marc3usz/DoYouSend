@@ -257,7 +257,9 @@ func TestPGStoreRecipientCRUD(t *testing.T) {
 	}
 }
 
-func TestPGStoreDeleteRecipientInBatchHistory(t *testing.T) {
+// Deleting a recipient keeps the conversation history (2.0): the thread stays,
+// detached from the person, so a sender's record of what was sent survives.
+func TestPGStoreDeleteRecipientKeepsConversationHistory(t *testing.T) {
 	pool := dbtest.New(t)
 	s := NewPGStore(pool)
 	ctx := context.Background()
@@ -265,20 +267,23 @@ func TestPGStoreDeleteRecipientInBatchHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRecipient() error = %v", err)
 	}
-	_, err = pool.Exec(ctx, `
+	var conv string
+	err = pool.QueryRow(ctx, `
 		WITH u AS (INSERT INTO users (email, full_name, role, password_hash)
 		           VALUES ('dyrektor@example.test', 'Anna Testowa', 'sender', 'x') RETURNING id),
-		     b AS (INSERT INTO message_batches (subject, body, created_by) SELECT 'Zebranie', 'Tresc', id FROM u RETURNING id)
-		INSERT INTO batch_recipients (batch_id, recipient_id, rendered_body) SELECT id, $1, 'Tresc' FROM b`, jan.ID)
+		     c AS (INSERT INTO conversations (recipient_id, owner_user_id) SELECT $1, id FROM u RETURNING id),
+		     m AS (INSERT INTO messages (conversation_id, direction, kind, body) SELECT id, 'out', 'reply', 'Tresc' FROM c)
+		SELECT id::text FROM c`, jan.ID).Scan(&conv)
 	if err != nil {
-		t.Fatalf("insert batch: %v", err)
+		t.Fatalf("insert conversation: %v", err)
 	}
 
-	if err := s.DeleteRecipient(ctx, jan.ID); !errors.Is(err, ErrRecipientInUse) {
-		t.Errorf("DeleteRecipient(in history) error = %v, want ErrRecipientInUse", err)
+	if err := s.DeleteRecipient(ctx, jan.ID); err != nil {
+		t.Fatalf("DeleteRecipient(in history) error = %v", err)
 	}
-	if _, err := s.GetRecipient(ctx, jan.ID); err != nil {
-		t.Errorf("recipient gone after refused delete: %v", err)
+	var detached bool
+	if err := pool.QueryRow(ctx, `SELECT recipient_id IS NULL FROM conversations WHERE id = $1`, conv).Scan(&detached); err != nil || !detached {
+		t.Errorf("conversation after delete: detached=%v err=%v, want it kept without the person", detached, err)
 	}
 }
 

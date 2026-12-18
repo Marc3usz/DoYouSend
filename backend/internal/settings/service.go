@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	netmail "net/mail"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,19 +83,32 @@ func (s Snapshot) SendsExternally() bool {
 			return true
 		}
 	}
-	return s.Value(KeySMSProvider) == "smsapi"
+	if s.Value(KeySMSProvider) == "smsplanet" {
+		u, err := url.Parse(s.Value(KeySMSPlanetBaseURL))
+		return s.Value(KeySMSPlanetBaseURL) == "" || err != nil || !IsLocalHost(u.Hostname())
+	}
+	return false
 }
 
 // IsLocalHost reports whether host is this machine or the Mailpit container of
 // docker-compose.yml, i.e. mail sent there cannot reach anybody.
 func IsLocalHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "localhost" || h == "mailpit" || strings.HasSuffix(h, ".localhost") {
+	if h == "localhost" || h == "mailpit" || h == "smsplanet-mock" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
 	ip := net.ParseIP(strings.Trim(h, "[]"))
 	return ip != nil && ip.IsLoopback()
 }
+
+// Int returns a whole-number setting, 0 when unset.
+func (s Snapshot) Int(key string) int {
+	n, _ := strconv.Atoi(s.Value(key))
+	return n
+}
+
+// Flag returns a yes/no setting.
+func (s Snapshot) Flag(key string) bool { return s.flag(key) }
 
 // SMSMaxParts is the limit of SMS parts per message, 0 for none.
 func (s Snapshot) SMSMaxParts() int {
@@ -131,9 +145,11 @@ func (s Snapshot) ProviderConfig() setup.Config {
 		SenderZip:                s.Value(KeySenderZip),
 		SenderCountry:            s.Value(KeySenderCountry),
 		SMSProvider:              s.Value(KeySMSProvider),
-		SMSAPIKey:                s.Value(KeySMSAPIKey),
+		SMSPlanetToken:           s.Value(KeySMSPlanetToken),
+		SMSPlanetBaseURL:         s.Value(KeySMSPlanetBaseURL),
 		SMSSenderName:            s.Value(KeySMSSenderName),
-		SMSAPITestMode:           s.flag(KeySMSTestMode),
+		SMSTestMode:              s.flag(KeySMSTestMode),
+		SMSChunkSize:             s.Int(KeySMSChunkSize),
 		SMSMaxParts:              s.SMSMaxParts(),
 		DryRun:                   s.DryRun(),
 	}

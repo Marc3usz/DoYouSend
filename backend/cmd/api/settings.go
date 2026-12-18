@@ -12,8 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Marc3usz/DoYouSend/backend/internal/campaigns"
+	"github.com/Marc3usz/DoYouSend/backend/internal/conversations"
 	"github.com/Marc3usz/DoYouSend/backend/internal/iam"
+	"github.com/Marc3usz/DoYouSend/backend/internal/inbound"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/setup"
+	"github.com/Marc3usz/DoYouSend/backend/internal/senders"
 	"github.com/Marc3usz/DoYouSend/backend/internal/settings"
 )
 
@@ -105,9 +109,9 @@ func sendingConfig(s settings.Snapshot) iam.SendingConfig {
 		EmailEventsWebhook:   c.SendGridWebhookPublicKey != "",
 		SMSProvider:          c.SMSProvider,
 		SMSSenderName:        c.SMSSenderName,
-		SMSTestMode:          c.SMSAPITestMode,
-		SMSCredentialsSet:    c.SMSAPIKey != "",
-		SMSReportsWebhook:    s.Value(settings.KeySMSAPIDeliveryReports) != "",
+		SMSTestMode:          c.SMSTestMode,
+		SMSCredentialsSet:    c.SMSPlanetToken != "",
+		SMSReportsWebhook:    s.Value(settings.KeySMSPlanetWebhookKey) != "",
 		SMSPricePerPartMilli: s.SMSPriceMilli(),
 	}
 }
@@ -119,4 +123,73 @@ func senderOptions(live *setup.Live) iam.SenderOptions {
 		return iam.SenderOptions{Provider: "sendgrid", Live: true}
 	}
 	return iam.SenderOptions{Provider: "fake", Live: false}
+}
+
+// actionChannelResumed is the audit action of an administrator lifting a
+// channel pause; entity "channel".
+const actionChannelResumed = "channel_resumed"
+
+// policyDefaults are the global reply settings for new campaigns.
+func policyDefaults(s settings.Snapshot, live *setup.Live) campaigns.PolicyDefaults {
+	return campaigns.PolicyDefaults{
+		AllowReplies:  s.Flag(settings.KeyAllowRepliesDefault),
+		Routing:       campaigns.ReplyRouting(s.Value(settings.KeyReplyRoutingDefault)),
+		Notify:        campaigns.NotifyMode(s.Value(settings.KeyNotifyOnReplyDefault)),
+		ReplyDomain:   s.Value(settings.KeyInboundEmailDomain),
+		TwoWayNumber:  s.Value(settings.KeySMSTwoWayNumber),
+		SenderName:    s.Value(settings.KeySMSSenderName),
+		EmailProvider: live.Email().Name(),
+		SMSProvider:   live.SMS().Name(),
+	}
+}
+
+// sendDefaults are what replies and notifications are sent with.
+func sendDefaults(s settings.Snapshot, live *setup.Live) conversations.SendDefaults {
+	smsFrom := s.Value(settings.KeySMSTwoWayNumber)
+	if smsFrom == "" {
+		smsFrom = s.Value(settings.KeySMSSenderName)
+	}
+	return conversations.SendDefaults{
+		EmailFrom:            senders.ParseAddress(live.Config().EmailFrom),
+		ReplyDomain:          s.Value(settings.KeyInboundEmailDomain),
+		SMSFrom:              smsFrom,
+		EmailProvider:        live.Email().Name(),
+		SMSProvider:          live.SMS().Name(),
+		ReassignOnAdminReply: s.Flag(settings.KeyAdminReassignOnReply),
+	}
+}
+
+// inboundConfig is how received answers are matched and who is told.
+func inboundConfig(s settings.Snapshot, live *setup.Live) inbound.Config {
+	var keywords []string
+	for _, k := range strings.Split(s.Value(settings.KeySMSOptOutKeywords), ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			keywords = append(keywords, k)
+		}
+	}
+	return inbound.Config{
+		SpamThreshold: float64(s.Int(settings.KeyInboundSpamThreshold)),
+		Receive: conversations.ReceivePolicy{
+			ReplyWindowDays:    s.Int(settings.KeyReplyWindowDays),
+			SMSReplyWindowDays: s.Int(settings.KeySMSReplyWindowDays),
+			SMSAmbiguous:       s.Value(settings.KeySMSAmbiguousReply),
+			OptOutKeywords:     keywords,
+			DefaultRouting:     s.Value(settings.KeyReplyRoutingDefault),
+			DefaultNotify:      s.Value(settings.KeyNotifyOnReplyDefault),
+			AppURL:             s.Value(settings.KeyAppURL),
+			Defaults:           sendDefaults(s, live),
+		},
+	}
+}
+
+// stringDetails turns audit details into the strings the audit log stores.
+func stringDetails(in map[string]any) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = fmt.Sprint(v)
+	}
+	return out
 }

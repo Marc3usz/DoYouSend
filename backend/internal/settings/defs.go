@@ -13,8 +13,12 @@ package settings
 
 import (
 	"errors"
+	"net/url"
+	"strconv"
+	"strings"
 
 	"github.com/Marc3usz/DoYouSend/backend/internal/integrations/notion"
+	"github.com/Marc3usz/DoYouSend/backend/internal/providers/sms/smsplanet"
 )
 
 // Kind is how a setting is edited and validated.
@@ -37,6 +41,8 @@ const (
 	GroupGeneral = "general"
 	GroupEmail   = "email"
 	GroupSMS     = "sms"
+	// GroupReplies is two-way communication: where answers go and who is told.
+	GroupReplies = "replies"
 	// GroupNotion is the Notion database the recipients import reads
 	// (ADR-0017). It never affects sending.
 	GroupNotion = "notion"
@@ -76,11 +82,27 @@ const (
 	KeySenderZip             = "sendgrid_sender_zip"
 	KeySenderCountry         = "sendgrid_sender_country"
 	KeySMSProvider           = "sms_provider"
-	KeySMSAPIKey             = "sms_api_key"
+	KeySMSPlanetToken        = "smsplanet_api_token"
+	KeySMSPlanetBaseURL      = "smsplanet_base_url"
+	KeySMSPlanetWebhookKey   = "smsplanet_webhook_key"
+	KeySMSPlanetInboundToken = "smsplanet_inbound_token"
+	KeySMSTwoWayNumber       = "sms_two_way_number"
 	KeySMSSenderName         = "sms_sender_name"
 	KeySMSTestMode           = "sms_test_mode"
 	KeySMSPricePerPart       = "sms_price_per_part_pln"
-	KeySMSAPIDeliveryReports = "smsapi_dlr_token"
+	KeySMSChunkSize          = "sms_chunk_size"
+	KeyAppURL                = "app_url"
+	KeyAllowRepliesDefault   = "allow_replies_default"
+	KeyReplyRoutingDefault   = "reply_routing_default"
+	KeyNotifyOnReplyDefault  = "notify_on_reply_default"
+	KeyInboundEmailDomain    = "inbound_email_domain"
+	KeyInboundEmailToken     = "inbound_email_token"
+	KeyInboundSpamThreshold  = "inbound_spam_threshold"
+	KeyReplyWindowDays       = "reply_window_days"
+	KeySMSReplyWindowDays    = "sms_reply_window_days"
+	KeySMSAmbiguousReply     = "sms_ambiguous_reply"
+	KeySMSOptOutKeywords     = "sms_optout_keywords"
+	KeyAdminReassignOnReply  = "admin_reassign_on_reply"
 	KeyNotionToken           = "notion_token"
 	KeyNotionDatabaseID      = "notion_database_id"
 	KeyNotionDataSourceID    = "notion_data_source_id"
@@ -91,6 +113,8 @@ const (
 // keep the system inert (DRY_RUN, Mailpit, fake SMS).
 var defs = []Def{
 	{Key: KeyDryRun, Env: "DRY_RUN", Group: GroupGeneral, Kind: KindBool, Default: "true"},
+	// Address of the web app, for links in reply notifications.
+	{Key: KeyAppURL, Env: "APP_URL", Group: GroupGeneral, Kind: KindText, Default: "http://localhost:3000", Normalize: httpURL},
 
 	{Key: KeyEmailProvider, Env: "EMAIL_PROVIDER", Group: GroupEmail, Kind: KindEnum, Default: "mailpit", Options: []string{"mailpit", "sendgrid"}},
 	{Key: KeyEmailFrom, Env: "EMAIL_FROM", Group: GroupEmail, Kind: KindEmail, Default: "DoYouSend <no-reply@example.test>"},
@@ -113,15 +137,45 @@ var defs = []Def{
 	{Key: KeySenderZip, Env: "SENDGRID_SENDER_ZIP", Group: GroupEmail, Kind: KindText},
 	{Key: KeySenderCountry, Env: "SENDGRID_SENDER_COUNTRY", Group: GroupEmail, Kind: KindText},
 
-	{Key: KeySMSProvider, Env: "SMS_PROVIDER", Group: GroupSMS, Kind: KindEnum, Default: "fake", Options: []string{"fake", "smsapi"}},
-	{Key: KeySMSAPIKey, Env: "SMS_API_KEY", Group: GroupSMS, Kind: KindSecret},
+	{Key: KeySMSProvider, Env: "SMS_PROVIDER", Group: GroupSMS, Kind: KindEnum, Default: "fake", Options: []string{"fake", "smsplanet"}},
+	{Key: KeySMSPlanetToken, Env: "SMSPLANET_API_TOKEN", Group: GroupSMS, Kind: KindSecret},
+	// Empty: the production API. Locally the smsplanet-mock container.
+	{Key: KeySMSPlanetBaseURL, Env: "SMSPLANET_BASE_URL", Group: GroupSMS, Kind: KindText, Normalize: httpURL},
+	// Key of the HMAC signature of delivery notifications (panel: Webhooki).
+	{Key: KeySMSPlanetWebhookKey, Env: "SMSPLANET_WEBHOOK_KEY", Group: GroupSMS, Kind: KindSecret},
+	// Secret part of the URL the gateway forwards SMS answers to.
+	{Key: KeySMSPlanetInboundToken, Env: "SMSPLANET_INBOUND_TOKEN", Group: GroupSMS, Kind: KindSecret},
+	// The 2WAY number: SMS that allow answers are sent from it. Empty: no SMS answers.
+	{Key: KeySMSTwoWayNumber, Env: "SMS_TWO_WAY_NUMBER", Group: GroupSMS, Kind: KindText, Normalize: phoneNumber},
+	// Sender name of SMS that do not allow answers.
 	{Key: KeySMSSenderName, Env: "SMS_SENDER_NAME", Group: GroupSMS, Kind: KindText, Default: "SZKOLA-TEST"},
 	{Key: KeySMSTestMode, Env: "SMS_TEST_MODE", Group: GroupSMS, Kind: KindBool, Default: "false"},
 	{Key: KeySMSPricePerPart, Env: "SMS_PRICE_PER_PART_PLN", Group: GroupSMS, Kind: KindPrice, Default: "0.08"},
-	// SMSAPI's max_parts: a longer message fails instead of costing more. 0 keeps
-	// the account default.
+	// A longer message is refused before sending. 0: no limit.
 	{Key: KeySMSMaxParts, Env: "SMS_MAX_PARTS", Group: GroupSMS, Kind: KindInt, Default: "0"},
-	{Key: KeySMSAPIDeliveryReports, Env: "SMSAPI_DLR_TOKEN", Group: GroupSMS, Kind: KindSecret},
+	// Numbers per gateway request; 1 sends each number on its own.
+	{Key: KeySMSChunkSize, Env: "SMS_CHUNK_SIZE", Group: GroupSMS, Kind: KindInt, Default: "100", Normalize: positive},
+
+	{Key: KeyAllowRepliesDefault, Env: "ALLOW_REPLIES_DEFAULT", Group: GroupReplies, Kind: KindBool, Default: "true"},
+	// Where answers go unless a user's or a sender address's setting says otherwise.
+	{Key: KeyReplyRoutingDefault, Env: "REPLY_ROUTING_DEFAULT", Group: GroupReplies, Kind: KindEnum, Default: "app_and_mailbox",
+		Options: []string{"app_only", "app_and_mailbox", "mailbox_only"}},
+	{Key: KeyNotifyOnReplyDefault, Env: "NOTIFY_ON_REPLY_DEFAULT", Group: GroupReplies, Kind: KindEnum, Default: "notice",
+		Options: []string{"none", "notice", "full_copy"}},
+	// Domain whose MX points at SendGrid Inbound Parse; answers go to r+<token>@ it.
+	// Empty: e-mail answers go straight to the sender's mailbox.
+	{Key: KeyInboundEmailDomain, Env: "INBOUND_EMAIL_DOMAIN", Group: GroupReplies, Kind: KindText, Normalize: domainName},
+	{Key: KeyInboundEmailToken, Env: "INBOUND_EMAIL_TOKEN", Group: GroupReplies, Kind: KindSecret},
+	// SendGrid spam score at which an answer is dropped; 0 keeps every answer.
+	{Key: KeyInboundSpamThreshold, Env: "INBOUND_SPAM_THRESHOLD", Group: GroupReplies, Kind: KindInt, Default: "5"},
+	// How long after a message an answer from the same address still belongs to it.
+	{Key: KeyReplyWindowDays, Env: "REPLY_WINDOW_DAYS", Group: GroupReplies, Kind: KindInt, Default: "30", Normalize: positive},
+	{Key: KeySMSReplyWindowDays, Env: "SMS_REPLY_WINDOW_DAYS", Group: GroupReplies, Kind: KindInt, Default: "14", Normalize: positive},
+	// An SMS answer when several staff members wrote to the number recently.
+	{Key: KeySMSAmbiguousReply, Env: "SMS_AMBIGUOUS_REPLY", Group: GroupReplies, Kind: KindEnum, Default: "last_sender",
+		Options: []string{"last_sender", "admin_queue"}},
+	{Key: KeySMSOptOutKeywords, Env: "SMS_OPTOUT_KEYWORDS", Group: GroupReplies, Kind: KindText, Default: "STOP,NIE,REZYGNUJE", Normalize: keywordList},
+	{Key: KeyAdminReassignOnReply, Env: "ADMIN_REASSIGN_ON_REPLY", Group: GroupReplies, Kind: KindBool, Default: "false"},
 
 	{Key: KeyNotionToken, Env: "NOTION_TOKEN", Group: GroupNotion, Kind: KindSecret},
 	{Key: KeyNotionDatabaseID, Env: "NOTION_DATABASE_ID", Group: GroupNotion, Kind: KindText, Normalize: notionID},
@@ -144,6 +198,60 @@ func notionMapping(v string) (string, error) {
 		return "", err
 	}
 	return v, nil
+}
+
+// httpURL accepts an http(s) address without a trailing slash.
+func httpURL(v string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(v))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", errors.New("must be an http:// or https:// address")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// phoneNumber keeps a number in E.164.
+func phoneNumber(v string) (string, error) {
+	n := smsplanet.NormalizeMSISDN(v)
+	if len(n) < 8 || len(n) > 16 || n[0] != '+' {
+		return "", errors.New("must be a phone number, e.g. +48500100199")
+	}
+	for _, r := range n[1:] {
+		if r < '0' || r > '9' {
+			return "", errors.New("must be a phone number, e.g. +48500100199")
+		}
+	}
+	return n, nil
+}
+
+// domainName accepts a bare domain such as odpowiedzi.szkola.example.test.
+func domainName(v string) (string, error) {
+	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(v), "."))
+	if !strings.Contains(d, ".") || strings.ContainsAny(d, "@/: ") {
+		return "", errors.New("must be a domain name, e.g. odpowiedzi.szkola.pl")
+	}
+	return d, nil
+}
+
+// positive rejects 0 where it would turn a feature off by accident.
+func positive(v string) (string, error) {
+	if n, err := strconv.Atoi(v); err != nil || n < 1 {
+		return "", errors.New("must be at least 1")
+	}
+	return v, nil
+}
+
+// keywordList tidies "stop, nie" into "STOP,NIE".
+func keywordList(v string) (string, error) {
+	var out []string
+	for _, k := range strings.Split(v, ",") {
+		if k = strings.ToUpper(strings.TrimSpace(k)); k != "" {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 0 {
+		return "", errors.New("list at least one word")
+	}
+	return strings.Join(out, ","), nil
 }
 
 // Defs returns every setting definition in display order.

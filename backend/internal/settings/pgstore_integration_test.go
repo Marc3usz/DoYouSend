@@ -19,12 +19,12 @@ func TestPGStoreSettings(t *testing.T) {
 	at := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	err := s.SaveSettings(ctx, []Row{
 		{Key: KeySMSSenderName, Value: "SZKOLA", UpdatedAt: at},
-		{Key: KeySMSAPIKey, Value: "v1:abc", Encrypted: true, UpdatedAt: at},
+		{Key: KeySMSPlanetToken, Value: "v1:abc", Encrypted: true, UpdatedAt: at},
 	}, nil)
 	if err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
-	err = s.SaveSettings(ctx, []Row{{Key: KeySMSSenderName, Value: "SZKOLA-2", UpdatedAt: at.Add(time.Hour)}}, []string{KeySMSAPIKey, "missing"})
+	err = s.SaveSettings(ctx, []Row{{Key: KeySMSSenderName, Value: "SZKOLA-2", UpdatedAt: at.Add(time.Hour)}}, []string{KeySMSPlanetToken, "missing"})
 	if err != nil {
 		t.Fatalf("SaveSettings(update+delete): %v", err)
 	}

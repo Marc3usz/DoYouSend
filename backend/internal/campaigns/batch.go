@@ -77,6 +77,25 @@ type ReplyPolicy struct {
 	SMSTwoWay bool
 	// EmailProvider and SMSProvider are pinned on every delivery.
 	EmailProvider, SMSProvider string
+	// TwoWayNumber and SenderName are the two candidates for SMSFrom; the
+	// service picks one once the campaign's own AllowReplies is known.
+	TwoWayNumber, SenderName string
+}
+
+// withSMSFrom picks the SMS sender: the 2WAY number when answers are allowed
+// and one is configured, else the sender name. A policy without candidates
+// keeps the SMSFrom it has.
+func (p ReplyPolicy) withSMSFrom() ReplyPolicy {
+	switch {
+	case p.AllowReplies && p.TwoWayNumber != "":
+		p.SMSFrom, p.SMSTwoWay = p.TwoWayNumber, true
+	case p.SenderName != "":
+		p.SMSFrom, p.SMSTwoWay = p.SenderName, false
+	case p.TwoWayNumber != "":
+		// No sender name: the number is the only sender there is.
+		p.SMSFrom, p.SMSTwoWay = p.TwoWayNumber, true
+	}
+	return p
 }
 
 // TokenReplies reports whether e-mails carry a per-conversation Reply-To.

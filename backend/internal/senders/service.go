@@ -102,9 +102,15 @@ func (s *Service) Options(ctx context.Context, u User) ([]Option, string, error)
 // option senderID (empty: the default one). An option u does not have, or one
 // the operator would refuse right now, fails with ErrNotAllowed.
 func (s *Service) ResolveSender(ctx context.Context, u User, senderID string) (from, replyTo providers.Address, err error) {
+	_, from, replyTo, err = s.ResolveSenderKind(ctx, u, senderID)
+	return from, replyTo, err
+}
+
+// ResolveSenderKind is ResolveSender that also says which kind of address it is.
+func (s *Service) ResolveSenderKind(ctx context.Context, u User, senderID string) (kind Kind, from, replyTo providers.Address, err error) {
 	opts, def, err := s.Options(ctx, u)
 	if err != nil {
-		return providers.Address{}, providers.Address{}, err
+		return "", providers.Address{}, providers.Address{}, err
 	}
 	id := strings.ToLower(strings.TrimSpace(senderID))
 	if id == "" {
@@ -112,13 +118,13 @@ func (s *Service) ResolveSender(ctx context.Context, u User, senderID string) (f
 	}
 	i := slices.IndexFunc(opts, func(o Option) bool { return o.ID == id })
 	if i < 0 || !opts[i].Usable {
-		return providers.Address{}, providers.Address{}, fmt.Errorf("sender %q: %w", senderID, ErrNotAllowed)
+		return "", providers.Address{}, providers.Address{}, fmt.Errorf("sender %q: %w", senderID, ErrNotAllowed)
 	}
 	if opts[i].Kind == KindShared {
-		return opts[i].Address, s.opts.Config().ReplyTo, nil
+		return KindShared, opts[i].Address, s.opts.Config().ReplyTo, nil
 	}
 	// Replies to a personal or delegated address go to that address.
-	return opts[i].Address, providers.Address{}, nil
+	return opts[i].Kind, opts[i].Address, providers.Address{}, nil
 }
 
 // MaySendFrom reports, with ErrNotAllowed, whether u may still send from email

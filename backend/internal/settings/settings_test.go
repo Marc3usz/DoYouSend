@@ -35,7 +35,7 @@ func TestCipherRoundTripAndBinding(t *testing.T) {
 	if got, err := c.Open(KeySendGridAPIKey, sealed); err != nil || got != "SG.secret" {
 		t.Errorf("Open = %q, %v", got, err)
 	}
-	if _, err := c.Open(KeySMSAPIKey, sealed); !errors.Is(err, ErrUnreadableSecret) {
+	if _, err := c.Open(KeySMSPlanetToken, sealed); !errors.Is(err, ErrUnreadableSecret) {
 		t.Errorf("Open under another key name err = %v, want ErrUnreadableSecret", err)
 	}
 	other, _ := NewCipher([]byte("ffffffffffffffffffffffffffffffff"))
@@ -219,7 +219,7 @@ func TestUpdateValidates(t *testing.T) {
 		{Key: KeySMTPPort, Value: str("99999")},
 		{Key: KeyEmailFrom, Value: str("not an address")},
 		{Key: KeyDryRun, Value: str("maybe")},
-		{Key: KeySMSAPIKey, Value: str("  ")},
+		{Key: KeySMSPlanetToken, Value: str("  ")},
 		{Key: "nope", Value: str("x")},
 	}, false)
 	var v *ValidationError
@@ -270,7 +270,7 @@ func TestRealSendingNeedsConfirmation(t *testing.T) {
 		t.Fatalf("dry run off with local providers: %v", err)
 	}
 	_, err := svc.Update(ctx, "u1", []Change{
-		{Key: KeySMSProvider, Value: str("smsapi")}, {Key: KeySMSAPIKey, Value: str("k")},
+		{Key: KeySMSProvider, Value: str("smsplanet")}, {Key: KeySMSPlanetToken, Value: str("k")},
 	}, false)
 	if !errors.Is(err, ErrConfirmationRequired) {
 		t.Fatalf("err = %v, want ErrConfirmationRequired", err)
@@ -279,13 +279,13 @@ func TestRealSendingNeedsConfirmation(t *testing.T) {
 		t.Error("an unconfirmed change was stored")
 	}
 	snap, err := svc.Update(ctx, "u1", []Change{
-		{Key: KeySMSProvider, Value: str("smsapi")}, {Key: KeySMSAPIKey, Value: str("k")},
+		{Key: KeySMSProvider, Value: str("smsplanet")}, {Key: KeySMSPlanetToken, Value: str("k")},
 	}, true)
 	if err != nil || !snap.SendsExternally() {
 		t.Fatalf("confirmed update = %v, external %v", err, snap.SendsExternally())
 	}
 	last := auditor.details[len(auditor.details)-1]
-	if last["sms_provider"] != "smsapi" || last["keys"] != "sms_api_key,sms_provider" {
+	if last["sms_provider"] != "smsplanet" || last["keys"] != "sms_provider,smsplanet_api_token" {
 		t.Errorf("audit details = %v", last)
 	}
 	// Already external: further changes need no new confirmation.
@@ -397,15 +397,15 @@ func TestHTTP(t *testing.T) {
 		return rec
 	}
 
-	rec := do(http.MethodPatch, `{"values":{"sms_api_key":"SMSAPI-SECRET","sms_sender_name":"SZKOLA"}}`)
+	rec := do(http.MethodPatch, `{"values":{"smsplanet_api_token":"PLANET-SECRET","sms_sender_name":"SZKOLA"}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH = %d %s", rec.Code, rec.Body)
 	}
-	if strings.Contains(rec.Body.String(), "SMSAPI-SECRET") {
+	if strings.Contains(rec.Body.String(), "PLANET-SECRET") {
 		t.Error("PATCH response leaks the secret")
 	}
 	rec = do(http.MethodGet, "")
-	if strings.Contains(rec.Body.String(), "SMSAPI-SECRET") || !strings.Contains(rec.Body.String(), `"key":"sms_api_key","group":"sms","kind":"secret","value":null,"set":true,"source":"panel"`) {
+	if strings.Contains(rec.Body.String(), "PLANET-SECRET") || !strings.Contains(rec.Body.String(), `"key":"smsplanet_api_token","group":"sms","kind":"secret","value":null,"set":true,"source":"panel"`) {
 		t.Errorf("GET = %s", rec.Body)
 	}
 
@@ -413,7 +413,7 @@ func TestHTTP(t *testing.T) {
 		body, code string
 		status     int
 	}{
-		{`{"values":{"sms_provider":"smsapi"}}`, "confirmation_required", 409},
+		{`{"values":{"sms_provider":"smsplanet"}}`, "confirmation_required", 409},
 		{`{"values":{"sms_sender_name":5}}`, "invalid_input", 400},
 		{`{"values":{"email_provider":"x"}}`, "invalid_input", 400},
 		{`not json`, "invalid_request", 400},
@@ -425,7 +425,7 @@ func TestHTTP(t *testing.T) {
 			t.Errorf("PATCH %s = %d %s, want %d %s", tt.body, rec.Code, rec.Body, tt.status, tt.code)
 		}
 	}
-	if rec := do(http.MethodPatch, `{"values":{"sms_provider":"smsapi"},"confirmLiveSending":true}`); rec.Code != http.StatusOK ||
+	if rec := do(http.MethodPatch, `{"values":{"sms_provider":"smsplanet"},"confirmLiveSending":true}`); rec.Code != http.StatusOK ||
 		!strings.Contains(rec.Body.String(), `"sendsExternally":true`) {
 		t.Errorf("confirmed PATCH = %d %s", rec.Code, rec.Body)
 	}
@@ -475,9 +475,9 @@ func TestBusyBlocksSwitchingSending(t *testing.T) {
 	}{
 		{"dry run off", nil, []Change{{Key: KeyDryRun, Value: str("false")}}, ErrBatchesRunning},
 		{"provider change with dry run off", map[string]string{"DRY_RUN": "false"},
-			[]Change{{Key: KeySMSProvider, Value: str("smsapi")}, {Key: KeySMSAPIKey, Value: str("k")}}, ErrBatchesRunning},
+			[]Change{{Key: KeySMSProvider, Value: str("smsplanet")}, {Key: KeySMSPlanetToken, Value: str("k")}}, ErrBatchesRunning},
 		{"provider change with dry run on", nil,
-			[]Change{{Key: KeySMSProvider, Value: str("smsapi")}, {Key: KeySMSAPIKey, Value: str("k")}}, nil},
+			[]Change{{Key: KeySMSProvider, Value: str("smsplanet")}, {Key: KeySMSPlanetToken, Value: str("k")}}, nil},
 		{"dry run on", map[string]string{"DRY_RUN": "false"}, []Change{{Key: KeyDryRun, Value: str("true")}}, nil},
 		{"other setting with dry run off", map[string]string{"DRY_RUN": "false"},
 			[]Change{{Key: KeySMSSenderName, Value: str("SZKOLA")}}, nil},

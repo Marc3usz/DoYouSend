@@ -18,14 +18,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Marc3usz/DoYouSend/backend/internal/delivery"
+	"github.com/Marc3usz/DoYouSend/backend/internal/campaigns"
+	"github.com/Marc3usz/DoYouSend/backend/internal/conversations"
 	"github.com/Marc3usz/DoYouSend/backend/internal/groups"
 	"github.com/Marc3usz/DoYouSend/backend/internal/iam"
+	"github.com/Marc3usz/DoYouSend/backend/internal/inbound"
 	"github.com/Marc3usz/DoYouSend/backend/internal/messaging"
+	"github.com/Marc3usz/DoYouSend/backend/internal/outbox"
 	"github.com/Marc3usz/DoYouSend/backend/internal/platform/config"
 	"github.com/Marc3usz/DoYouSend/backend/internal/platform/database"
 	"github.com/Marc3usz/DoYouSend/backend/internal/platform/httpx"
-	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/email"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/setup"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/sms"
@@ -71,11 +73,9 @@ func main() {
 	// Logging in needs the database too, so only then is every route behind
 	// the iam middleware.
 	var handler http.Handler = mux
-	// waitBatches blocks until batches still being dispatched in the background are done.
-	waitBatches := func() {}
-	// recoverBatches resumes batches a stopped process left running; releaseLock
-	// gives back the dispatch lock it takes.
-	recoverBatches, releaseLock := func() {}, func() {}
+	// startWorkers starts the outbox and the event processor; stopWorkers stops
+	// them, letting messages already handed to a provider record their outcome.
+	startWorkers, stopWorkers := func() {}, func() {}
 	pool, err := database.Open(ctx, cfg.DatabaseURL)
 	switch {
 	case errors.Is(err, database.ErrNoURL):
@@ -111,22 +111,6 @@ func main() {
 		mux.Handle("POST /api/recipients/import/check", recipients.HandleImportFile(importer.Check, logger))
 		mux.Handle("POST /api/recipients/import", recipients.HandleImportFile(importer.Import, logger))
 
-		reportConsumer := providers.NewPGDeliveryReportConsumer(pool, logger)
-		reportConsumer.StartCleaner(ctx, 24*time.Hour, 7*24*time.Hour)
-
-		// Webhook routes are always registered; without a token or key they answer 404,
-		// as they did when the routes were left out.
-		dlrHandler := cachedBySecret(
-			func() string { return settingsSvc.Current().Value(settings.KeySMSAPIDeliveryReports) },
-			func(token string) http.Handler { return sms.HandleSMSAPIDLR(reportConsumer, token, logger) })
-		mux.Handle("GET /providers/sms/dlr", dlrHandler)
-		mux.Handle("POST /providers/sms/dlr", dlrHandler)
-		mux.Handle("GET /providers/sms/dlr/{token}", dlrHandler)
-		mux.Handle("POST /providers/sms/dlr/{token}", dlrHandler)
-		mux.Handle("POST /providers/email/events", cachedBySecret(
-			func() string { return settingsSvc.Current().Value(settings.KeySendGridWebhookKey) },
-			func(key string) http.Handler { return email.HandleSendGridEvents(reportConsumer, key, logger) }))
-
 		smsUsageStore := sms.NewPGUsageStore(pool)
 		mux.Handle("GET /api/stats/sms", perRequest(func() http.Handler {
 			return sms.HandleUsageStats(smsUsageStore, currentPrice(), logger)
@@ -142,18 +126,17 @@ func main() {
 			return email.HandleProfile(live.EmailProfiler(), logger)
 		}))
 
-		dispatcher, err := live.Dispatcher(delivery.DefaultRetryPolicy(), logger)
-		if err != nil {
-			logger.Error("initialize delivery dispatcher", "err", err)
-			os.Exit(1)
-		}
-		batchStore := delivery.NewPGStore(pool)
-		batchService := delivery.NewService(resolver, groupService, dispatcher, batchStore, currentPrice(), logger)
-		delivery.NewHandler(batchService, batchStore, currentCaller, logger).Register(mux)
-		waitBatches = batchService.Wait
-		batchService.SetAuditor(batchAudit{log: iamSvc})
-		batchService.SetSMSMaxParts(settingsSvc.Current().SMSMaxParts())
+		// The outbox: deliveries are rows in Postgres, claimed and sent by workers
+		// in this process; live hands them the current providers.
+		outboxStore := outbox.NewPGStore(pool)
+		worker := outbox.New(outboxStore, live, outbox.Config{}, logger)
+		adminOnly := func(h http.HandlerFunc) http.HandlerFunc { return h } // iam.Middleware guards /api/admin
+		outbox.NewPauseHandler(outboxStore, worker.Kick, func(ctx context.Context, ch string) {
+			u, _ := iam.UserFrom(ctx)
+			iamSvc.Record(ctx, u.ID, actionChannelResumed, "channel", ch, nil)
+		}, logger).Register(mux, adminOnly)
 
+		campaignStore := campaigns.NewPGStore(pool)
 		// Sender addresses (ADR-0021): who may send from which address, and SendGrid
 		// domain authentication. Settings and providers are read on every call.
 		senderSvc := senders.NewService(senders.NewPGStore(pool), senders.Options{
@@ -165,27 +148,64 @@ func main() {
 			Auditor: iamSvc,
 		})
 		senders.NewHandler(senderSvc, sendersUser, logger).Register(mux)
-		batchService.SetSenderResolver(senderResolver{svc: senderSvc, users: iam.NewPGStore(pool)})
-		mux.Handle("POST /api/admin/settings/test", handleTestMessage(live, iamSvc, logger))
+		campaignService := campaigns.NewService(resolver, groupService, campaignStore, currentPrice(), campaigns.Options{
+			Auditor: batchAudit{log: iamSvc},
+			Senders: senderResolver{svc: senderSvc, users: iam.NewPGStore(pool)},
+			Policy: campaigns.NewPGPolicyResolver(pool, func() campaigns.PolicyDefaults {
+				return policyDefaults(settingsSvc.Current(), live)
+			}),
+			Notify: worker,
+			Logger: logger,
+		})
+		campaignService.SetSMSMaxParts(settingsSvc.Current().SMSMaxParts())
+		campaigns.NewHandler(campaignService, campaignStore, currentCaller, logger).Register(mux)
+		mux.Handle("POST /api/admin/settings/test", handleTestMessage(live, settingsSvc, iamSvc, logger))
 
-		// Batches a stopped process left running are finished once this process owns
-		// the port (a second `make dev-api` exits before touching anything) and holds
-		// the dispatch lock (no other process on this database is sending them).
-		recoverBatches = func() {
-			release, ok, err := batchStore.AcquireDispatchLock(ctx)
-			switch {
-			case err != nil:
-				logger.Error("recover batches left running: no dispatch lock", "err", err)
-				return
-			case !ok:
-				logger.Warn("another API process holds the dispatch lock; batches left running are not resumed here")
-				return
-			}
-			releaseLock = release
-			if n, err := batchService.Recover(ctx); err != nil {
-				logger.Error("recover batches left running", "err", err)
-			} else if n > 0 {
-				logger.Warn("resumed batches left running by a stopped process", "batches", n)
+		// Two-way communication: conversations, and everything providers send us
+		// (delivery reports, answers) stored first and processed with retries.
+		convStore := conversations.NewPGStore(pool)
+		conversations.NewHandler(convStore, conversations.HandlerOptions{
+			Caller: func(ctx context.Context) (conversations.Caller, bool) {
+				u, ok := iam.UserFrom(ctx)
+				return conversations.Caller{ID: u.ID, IsAdmin: u.IsAdmin()}, ok
+			},
+			Defaults: func() conversations.SendDefaults { return sendDefaults(settingsSvc.Current(), live) },
+			Queued:   worker.Kick,
+			Audit: func(ctx context.Context, action, entity, id string, details map[string]any) {
+				u, _ := iam.UserFrom(ctx)
+				iamSvc.Record(ctx, u.ID, action, entity, id, stringDetails(details))
+			},
+			Logger: logger,
+		}).Register(mux)
+
+		eventStore := inbound.NewPGStore(pool)
+		processor := inbound.NewProcessor(eventStore, outboxStore, convStore, func() inbound.Config {
+			return inboundConfig(settingsSvc.Current(), live)
+		}, worker.Kick, logger)
+		inbound.NewIntake(eventStore, inbound.Secrets{
+			SMSPlanetSignatureKey: func() string { return settingsSvc.Current().Value(settings.KeySMSPlanetWebhookKey) },
+			SMSPlanetInboundToken: func() string { return settingsSvc.Current().Value(settings.KeySMSPlanetInboundToken) },
+			SendGridEventsKey:     func() string { return settingsSvc.Current().Value(settings.KeySendGridWebhookKey) },
+			SendGridInboundToken:  func() string { return settingsSvc.Current().Value(settings.KeyInboundEmailToken) },
+		}, processor.Kick, logger).Register(mux)
+		eventsAdmin := inbound.NewAdmin(eventStore, processor.Kick, func(ctx context.Context, action, id string) {
+			u, _ := iam.UserFrom(ctx)
+			iamSvc.Record(ctx, u.ID, action, "provider_event", id, nil)
+		}, logger)
+		eventsAdmin.DryRun = func() bool { return live.Config().DryRun }
+		eventsAdmin.Register(mux, adminOnly)
+
+		// Background work starts once this process owns the port (a second
+		// `make dev-api` exits before touching anything).
+		startWorkers = func() {
+			workCtx, cancelWork := context.WithCancel(context.Background())
+			done := make(chan struct{}, 2)
+			go func() { worker.Run(workCtx); done <- struct{}{} }()
+			go func() { processor.Run(workCtx); done <- struct{}{} }()
+			stopWorkers = func() {
+				cancelWork()
+				<-done
+				<-done
 			}
 		}
 
@@ -194,16 +214,16 @@ func main() {
 			Register(mux)
 
 		// Sender identities (ADR-0016): fake under DRY_RUN, SendGrid otherwise.
-		senders := iam.NewSenders(iamSvc, iam.NewPGStore(pool), senderVerifier{live: live}, senderOptions(live))
-		iam.NewSenderHandler(senders, logger).Register(mux)
+		senderIDs := iam.NewSenders(iamSvc, iam.NewPGStore(pool), senderVerifier{live: live}, senderOptions(live))
+		iam.NewSenderHandler(senderIDs, logger).Register(mux)
 
 		settingsSvc.SetApplier(live)
 		settingsSvc.SetAuditor(iamSvc)
-		settingsSvc.SetBusy(batchService.Dispatching)
+		settingsSvc.SetBusy(worker.Busy)
 		settingsSvc.OnChange(func(snap settings.Snapshot) {
-			batchService.SetSMSPrice(snap.SMSPriceMilli())
-			batchService.SetSMSMaxParts(snap.SMSMaxParts())
-			senders.SetOptions(senderOptions(live))
+			campaignService.SetSMSPrice(snap.SMSPriceMilli())
+			campaignService.SetSMSMaxParts(snap.SMSMaxParts())
+			senderIDs.SetOptions(senderOptions(live))
 		})
 		settings.NewHandler(settingsSvc, func(ctx context.Context) string {
 			u, _ := iam.UserFrom(ctx)
@@ -236,15 +256,13 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	// Listen before recovering: a second API on the same port fails here, before
-	// it could mistake the first one's batches for abandoned ones.
+	// Listen before starting the workers: a second API on the same port fails here.
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		logger.Error("listen", "addr", srv.Addr, "err", err)
 		os.Exit(1)
 	}
-	recoverBatches()
-	defer releaseLock()
+	startWorkers()
 
 	go func() {
 		logger.Info("api listening", "addr", srv.Addr, "env", cfg.AppEnv, "dryRun", dryRunNow())
@@ -255,15 +273,16 @@ func main() {
 	}()
 
 	<-ctx.Done()
-	stop() // a second Ctrl-C now kills the process, even while batches are still being sent
+	stop() // a second Ctrl-C now kills the process, even while messages are still being sent
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown failed", "err", err)
 	}
-	// A confirmed batch is sent to the end, not cut off by a restart (CLAUDE.md rule 5).
-	logger.Info("waiting for batches still being sent")
-	waitBatches()
+	// What is not sent yet stays queued in Postgres and goes out after a restart;
+	// calls already made to a provider finish and record their outcome.
+	logger.Info("stopping the outbox and the event processor")
+	stopWorkers()
 }
 
 // contactAudit records a recipient contact fixed by the signed-in user
@@ -306,7 +325,7 @@ func (a importAudit) NotionImported(ctx context.Context, rep recipients.ImportRe
 // launched it and how big it was. Counts only, no names, addresses or the body.
 type batchAudit struct{ log *iam.Service }
 
-func (a batchAudit) BatchConfirmed(ctx context.Context, b delivery.Batch) {
+func (a batchAudit) BatchConfirmed(ctx context.Context, b campaigns.Batch) {
 	a.log.Record(ctx, b.CreatedBy, iam.ActionBatchSent, "batch", b.ID, map[string]string{
 		"recipients": strconv.Itoa(b.Counts.Recipients),
 		"groups":     strconv.Itoa(len(b.Groups)),
@@ -314,7 +333,7 @@ func (a batchAudit) BatchConfirmed(ctx context.Context, b delivery.Batch) {
 	})
 }
 
-func (a batchAudit) BatchRetried(ctx context.Context, b delivery.Batch) {
+func (a batchAudit) BatchRetried(ctx context.Context, b campaigns.Batch) {
 	callerID := b.CreatedBy
 	if u, ok := iam.UserFrom(ctx); ok && u.ID != "" {
 		callerID = u.ID
@@ -333,12 +352,12 @@ func isAdmin(ctx context.Context) bool {
 }
 
 // currentCaller adapts the iam session user to what the batch endpoints need.
-func currentCaller(ctx context.Context) (delivery.Caller, bool) {
+func currentCaller(ctx context.Context) (campaigns.Caller, bool) {
 	u, ok := iam.UserFrom(ctx)
 	if !ok {
-		return delivery.Caller{}, false
+		return campaigns.Caller{}, false
 	}
-	return delivery.Caller{ID: u.ID, FullName: u.FullName, IsAdmin: u.IsAdmin()}, true
+	return campaigns.Caller{ID: u.ID, FullName: u.FullName, IsAdmin: u.IsAdmin()}, true
 }
 
 // senderVerifier adapts the e-mail provider's sender-identity API to iam

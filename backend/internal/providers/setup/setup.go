@@ -1,15 +1,10 @@
-// Package setup wires the concrete provider implementations to the abstract
-// providers.Provider interface. It lives in its own package to break the
-// import cycle: providers ← providers/email and providers ← providers/sms
-// both depend on the providers package for the interface and error types,
-// so the factory that imports the concrete implementations cannot live in
-// the providers package itself.
+// Package setup builds the concrete e-mail and SMS adapters from a Config. It
+// lives apart from providers to break the import cycle: providers/email and
+// providers/sms depend on providers, so the factory that imports them cannot
+// live there.
 //
-// Usage (typically in cmd/api/main.go):
-//
-//	cfg := setup.ConfigFromEnv()
-//	p, err := setup.New(cfg, logger)
-//	// p.Email and p.SMS implement providers.Provider
+// Usage (cmd/api): Live wraps the adapters built from the panel settings and
+// hands the current ones to the outbox (outbox.Senders).
 package setup
 
 import (
@@ -18,7 +13,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/Marc3usz/DoYouSend/backend/internal/delivery"
+	"github.com/Marc3usz/DoYouSend/backend/internal/messaging"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/email"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/sms"
@@ -28,10 +23,9 @@ import (
 // matching implementation.
 var ErrUnsupportedProvider = errors.New("unsupported provider")
 
-// Config holds everything the factory needs to build the email and SMS providers.
-// Values are typically loaded from environment variables via ConfigFromEnv.
+// Config holds everything the factory needs to build the e-mail and SMS adapters.
 type Config struct {
-	// EmailProvider selects the email adapter: "mailpit" (default).
+	// EmailProvider selects the e-mail adapter: "mailpit" (default) or "sendgrid".
 	EmailProvider string
 
 	// SMTP settings used by the mailpit adapter.
@@ -54,25 +48,27 @@ type Config struct {
 	SenderZip     string
 	SenderCountry string
 
-	// SMSProvider selects the SMS adapter: "fake" (default) or "smsapi".
+	// SMSProvider selects the SMS adapter: "fake" (default) or "smsplanet".
 	SMSProvider string
-
-	// SMSAPI settings (used when SMSProvider == "smsapi").
-	SMSAPIKey      string
-	SMSSenderName  string
-	SMSAPITestMode bool
-	// SMSMaxParts limits the parts of one SMS (SMSAPI max_parts); 0 keeps the
-	// account default.
+	// SMSPlanet settings (used when SMSProvider == "smsplanet").
+	SMSPlanetToken   string
+	SMSPlanetBaseURL string // empty: production API; locally the smsplanet-mock
+	// SMSSenderName is the alphanumeric sender of one-way SMS (no replies).
+	SMSSenderName string
+	// SMSTestMode makes the gateway validate without sending.
+	SMSTestMode bool
+	// SMSChunkSize is how many numbers one gateway request carries.
+	SMSChunkSize int
+	// SMSMaxParts limits the parts of one SMS; 0 means no limit.
 	SMSMaxParts int
 
-	// DryRun prevents any real outbound delivery when true.
-	// Enforced by wrapping every provider with providers.WrapDryRun.
+	// DryRun prevents any real outbound delivery when true: both adapters are
+	// wrapped so they are never called (CLAUDE.md rule 3).
 	DryRun bool
 }
 
-// ConfigFromEnv reads provider-related environment variables with safe defaults
-// matching .env.example. No secrets are hardcoded — only placeholder defaults
-// that keep the system inert (DRY_RUN=true, fake SMS, local Mailpit).
+// ConfigFromEnv reads provider-related environment variables with safe
+// defaults matching .env.example (DRY_RUN on, Mailpit, fake SMS).
 func ConfigFromEnv() Config {
 	return Config{
 		EmailProvider:            envOr("EMAIL_PROVIDER", "mailpit"),
@@ -90,131 +86,97 @@ func ConfigFromEnv() Config {
 		SenderZip:                envOr("SENDGRID_SENDER_ZIP", ""),
 		SenderCountry:            envOr("SENDGRID_SENDER_COUNTRY", ""),
 		SMSProvider:              envOr("SMS_PROVIDER", "fake"),
-		SMSAPIKey:                envOr("SMS_API_KEY", ""),
+		SMSPlanetToken:           envOr("SMSPLANET_API_TOKEN", ""),
+		SMSPlanetBaseURL:         envOr("SMSPLANET_BASE_URL", ""),
 		SMSSenderName:            envOr("SMS_SENDER_NAME", "SZKOLA-TEST"),
-		SMSAPITestMode:           envOr("SMS_TEST_MODE", "false") == "true",
+		SMSTestMode:              envOr("SMS_TEST_MODE", "false") == "true",
 		DryRun:                   envOr("DRY_RUN", "true") == "true",
 	}
 }
 
-// Providers groups the initialised email and SMS providers, ready to be
-// injected into the delivery worker or the API server.
+// Providers groups the built adapters.
 type Providers struct {
-	Email  providers.Provider
-	SMS    providers.Provider
+	Email  providers.EmailSender
+	SMS    providers.SMSSender
 	dryRun bool
 }
 
-// New builds a Providers pair from the given Config.
-//
-// It selects the concrete adapter based on Config.EmailProvider and
-// Config.SMSProvider, then wraps both in WrapDryRun when Config.DryRun is true.
-//
-// Returns ErrUnsupportedProvider if a provider name has no implementation.
+// New builds the adapters selected by cfg and, with DryRun, wraps both so they
+// are never called.
 func New(cfg Config, logger *slog.Logger) (*Providers, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-
-	emailProvider, err := newEmailProvider(cfg, logger)
+	em, err := newEmailProvider(cfg, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init email provider %q: %w", cfg.EmailProvider, err)
 	}
-
-	smsProvider, err := newSMSProvider(cfg, logger)
+	sm, err := newSMSProvider(cfg, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init sms provider %q: %w", cfg.SMSProvider, err)
 	}
-
 	if cfg.DryRun {
-		logger.Info("dry run enabled: wrapping all providers",
-			"email_provider", cfg.EmailProvider,
-			"sms_provider", cfg.SMSProvider,
-		)
-		emailProvider = providers.WrapDryRun(emailProvider, logger)
-		smsProvider = providers.WrapDryRun(smsProvider, logger)
+		em = providers.WrapDryRunEmail(em, logger)
+		sm = providers.WrapDryRunSMS(sm, func(body string) int { return messaging.MeasureSMS(body).Parts }, logger)
 	}
-
-	return &Providers{
-		Email:  emailProvider,
-		SMS:    smsProvider,
-		dryRun: cfg.DryRun,
-	}, nil
+	return &Providers{Email: em, SMS: sm, dryRun: cfg.DryRun}, nil
 }
 
-// Senders returns the initialized email and SMS providers as a slice of delivery.Sender,
-// ready for delivery.NewDispatcher.
-func (p *Providers) Senders() []delivery.Sender {
-	if p == nil {
-		return nil
-	}
-	var senders []delivery.Sender
-	if p.Email != nil {
-		senders = append(senders, p.Email)
-	}
-	if p.SMS != nil {
-		senders = append(senders, p.SMS)
-	}
-	return senders
-}
-
-// Dispatcher constructs a delivery.Dispatcher preconfigured with the initialized
-// email and SMS providers and the provided retry policy.
-func (p *Providers) Dispatcher(policy delivery.RetryPolicy, logger *slog.Logger) (*delivery.Dispatcher, error) {
-	if p == nil {
-		return nil, errors.New("providers is nil")
-	}
-	return delivery.NewDispatcher(p.Senders(), policy, logger)
-}
-
-// SMSProfiler returns an sms.Profiler if the configured SMS provider supports it.
-// In accordance with CLAUDE.md invariant 5 ("DRY_RUN=true must short-circuit every real provider call"),
-// when dryRun is enabled, real external provider APIs (such as SMSAPI) are never called.
-// Only local in-memory sandbox providers (such as sms.Fake) remain accessible.
+// SMSProfiler returns the account profile of the SMS gateway, or nil. Under
+// DRY_RUN only the in-memory fake answers: no real API is called
+// (CLAUDE.md rule 3).
 func (p *Providers) SMSProfiler() sms.Profiler {
 	if p == nil || p.SMS == nil {
 		return nil
 	}
+	inner := p.SMS
 	if p.dryRun {
-		if unwrapper, ok := p.SMS.(interface{ Unwrap() providers.Provider }); ok {
-			if fake, ok := unwrapper.Unwrap().(*sms.Fake); ok {
-				return fake
-			}
+		u, ok := p.SMS.(interface{ Unwrap() providers.SMSSender })
+		if !ok {
+			return nil
+		}
+		if fake, ok := u.Unwrap().(*sms.Fake); ok {
+			return fake
 		}
 		return nil
 	}
-	if prof, ok := p.SMS.(sms.Profiler); ok {
+	if prof, ok := inner.(sms.Profiler); ok {
 		return prof
 	}
 	return nil
 }
 
-// EmailProfiler returns an email.Profiler if the configured email provider supports it.
-// In accordance with CLAUDE.md invariant 5 ("DRY_RUN=true must short-circuit every real provider call"),
-// when dryRun is enabled, real external provider APIs (such as SendGrid) are never called.
-// Only local in-memory sandbox providers (such as email.Mailpit) remain accessible.
+// EmailProfiler returns the account profile of the e-mail provider, or nil.
+// Under DRY_RUN only the local Mailpit answers.
 func (p *Providers) EmailProfiler() email.Profiler {
 	if p == nil || p.Email == nil {
 		return nil
 	}
+	var inner providers.EmailSender = p.Email
 	if p.dryRun {
-		if unwrapper, ok := p.Email.(interface{ Unwrap() providers.Provider }); ok {
-			if mailpit, ok := unwrapper.Unwrap().(*email.Mailpit); ok {
-				return mailpit
+		u, ok := p.Email.(interface{ Unwrap() providers.EmailSender })
+		if !ok {
+			return nil
+		}
+		inner = u.Unwrap()
+		if n, ok := inner.(interface{ Unwrap() providers.Provider }); ok {
+			if mp, ok := n.Unwrap().(*email.Mailpit); ok {
+				return mp
 			}
 		}
 		return nil
 	}
-	if prof, ok := p.Email.(email.Profiler); ok {
-		return prof
+	if n, ok := inner.(interface{ Unwrap() providers.Provider }); ok {
+		if prof, ok := n.Unwrap().(email.Profiler); ok {
+			return prof
+		}
 	}
 	return nil
 }
 
 // NewSenderVerifier returns the sender-identity manager for cfg (ADR-0016).
-// Like every provider call it honours DRY_RUN: with DryRun, or with an e-mail
-// provider other than SendGrid, it is the in-memory email.FakeSenders, which
-// sends no verification e-mail. Live is false in that case.
+// With DryRun, or with an e-mail provider other than SendGrid, it is the
+// in-memory email.FakeSenders. live is false in that case.
 func NewSenderVerifier(cfg Config, logger *slog.Logger) (verifier email.SenderVerifier, live bool, err error) {
 	if cfg.DryRun || cfg.EmailProvider != "sendgrid" {
 		return email.NewFakeSenders(logger), false, nil
@@ -229,52 +191,60 @@ func NewSenderVerifier(cfg Config, logger *slog.Logger) (verifier email.SenderVe
 	return c, true, nil
 }
 
-// newEmailProvider creates the email provider selected by cfg.EmailProvider.
-func newEmailProvider(cfg Config, logger *slog.Logger) (providers.Provider, error) {
+// named keeps the concrete adapter reachable (Unwrap) behind providers.Named.
+type named struct {
+	providers.EmailSender
+	inner providers.Provider
+}
+
+func (n named) Unwrap() providers.Provider { return n.inner }
+
+func withName(p providers.Provider, name string) providers.EmailSender {
+	return named{EmailSender: providers.Named(p, name), inner: p}
+}
+
+func newEmailProvider(cfg Config, logger *slog.Logger) (providers.EmailSender, error) {
 	switch cfg.EmailProvider {
 	case "mailpit":
-		return email.NewMailpit(email.MailpitConfig{
+		return withName(email.NewMailpit(email.MailpitConfig{
 			Host:     cfg.SMTPHost,
 			Port:     cfg.SMTPPort,
 			From:     cfg.EmailFrom,
 			Username: cfg.SMTPUsername,
 			Password: cfg.SMTPPassword,
 			DryRun:   cfg.DryRun,
-		}, logger), nil
-
+		}, logger), "mailpit"), nil
 	case "sendgrid":
 		if cfg.SendGridAPIKey == "" {
 			return nil, fmt.Errorf("SENDGRID_API_KEY is required when EMAIL_PROVIDER=sendgrid")
 		}
-		return email.NewSendGrid(email.SendGridConfig{
+		sg, err := email.NewSendGrid(email.SendGridConfig{
 			APIKey:  cfg.SendGridAPIKey,
 			From:    cfg.EmailFrom,
 			Sandbox: cfg.SendGridSandbox,
 			Region:  cfg.SendGridRegion,
 		}, logger)
-
+		if err != nil {
+			return nil, err
+		}
+		return withName(sg, "sendgrid"), nil
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedProvider, cfg.EmailProvider)
 	}
 }
 
-// newSMSProvider creates the SMS provider selected by cfg.SMSProvider.
-func newSMSProvider(cfg Config, logger *slog.Logger) (providers.Provider, error) {
+func newSMSProvider(cfg Config, logger *slog.Logger) (providers.SMSSender, error) {
 	switch cfg.SMSProvider {
 	case "fake":
 		return sms.NewFake(logger), nil
-
-	case "smsapi":
-		if cfg.SMSAPIKey == "" {
-			return nil, fmt.Errorf("SMS_API_KEY is required when SMS_PROVIDER=smsapi")
+	case "smsplanet":
+		if cfg.SMSPlanetToken == "" {
+			return nil, fmt.Errorf("SMSPLANET_API_TOKEN is required when SMS_PROVIDER=smsplanet")
 		}
-		return sms.NewAPI(sms.APIConfig{
-			APIKey:     cfg.SMSAPIKey,
-			SenderName: cfg.SMSSenderName,
-			TestMode:   cfg.SMSAPITestMode,
-			MaxParts:   cfg.SMSMaxParts,
+		return sms.NewPlanet(sms.PlanetConfig{
+			BaseURL: cfg.SMSPlanetBaseURL, Token: cfg.SMSPlanetToken,
+			MaxBatch: cfg.SMSChunkSize, TestMode: cfg.SMSTestMode,
 		}, logger)
-
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedProvider, cfg.SMSProvider)
 	}

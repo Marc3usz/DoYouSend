@@ -41,18 +41,27 @@ func setupUsageFixtures(t *testing.T, pool *pgxpool.Pool) (string, string) {
 	batch1ID := "33333333-3333-3333-3333-333333333331"
 	batch2ID := "33333333-3333-3333-3333-333333333332"
 
-	// Insert test message_batches
+	// Two campaigns of the same author.
 	_, err = pool.Exec(ctx, `
-		INSERT INTO message_batches (id, subject, body, status, created_by, created_at, confirmed_at)
-		VALUES 
-			($1, 'Subject 1', 'body1', 'done', '11111111-1111-1111-1111-111111111111', '2026-10-01 10:00:00+00', '2026-10-01 10:05:00+00'),
-			($2, 'Subject 2', 'body2', 'done', '11111111-1111-1111-1111-111111111111', '2026-10-05 12:00:00+00', '2026-10-05 12:01:00+00')
+		INSERT INTO campaigns (id, subject, body, channels, status, created_by, sender_kind, reply_routing, notify_on_reply, created_at, finished_at)
+		VALUES
+			($1, 'Subject 1', 'body1', '{email,sms}', 'done', '11111111-1111-1111-1111-111111111111', 'shared', 'app_only', 'none', '2026-10-01 10:00:00+00', '2026-10-01 10:05:00+00'),
+			($2, 'Subject 2', 'body2', '{email,sms}', 'done', '11111111-1111-1111-1111-111111111111', 'shared', 'app_only', 'none', '2026-10-05 12:00:00+00', '2026-10-05 12:01:00+00')
 	`, batch1ID, batch2ID)
 	if err != nil {
-		t.Fatalf("insert message_batches fixtures: %v", err)
+		t.Fatalf("insert campaign fixtures: %v", err)
 	}
 
-	// Insert batch_recipients
+	// One conversation per recipient; each campaign adds a message to it.
+	_, err = pool.Exec(ctx, `
+		INSERT INTO conversations (id, recipient_id, owner_user_id, origin_campaign_id)
+		SELECT ('66666666-6666-6666-6666-66666666666' || right(r.id::text, 1))::uuid, r.id,
+		       '11111111-1111-1111-1111-111111111111', $1
+		FROM recipients r
+	`, batch1ID)
+	if err != nil {
+		t.Fatalf("insert conversation fixtures: %v", err)
+	}
 	br1 := "44444444-4444-4444-4444-444444444441"
 	br2 := "44444444-4444-4444-4444-444444444442"
 	br3 := "44444444-4444-4444-4444-444444444443"
@@ -61,30 +70,30 @@ func setupUsageFixtures(t *testing.T, pool *pgxpool.Pool) (string, string) {
 	br6 := "44444444-4444-4444-4444-444444444446"
 
 	_, err = pool.Exec(ctx, `
-		INSERT INTO batch_recipients (id, batch_id, recipient_id, rendered_body)
-		VALUES 
-			($1, $7, '22222222-2222-2222-2222-222222222221', 'body1'),
-			($2, $7, '22222222-2222-2222-2222-222222222222', 'body1'),
-			($3, $7, '22222222-2222-2222-2222-222222222223', 'body1'),
-			($4, $7, '22222222-2222-2222-2222-222222222224', 'body1'),
-			($5, $8, '22222222-2222-2222-2222-222222222221', 'body2'),
-			($6, $8, '22222222-2222-2222-2222-222222222222', 'body2')
+		INSERT INTO messages (id, conversation_id, direction, kind, campaign_id, body)
+		VALUES
+			($1, '66666666-6666-6666-6666-666666666661', 'out', 'campaign', $7, 'body1'),
+			($2, '66666666-6666-6666-6666-666666666662', 'out', 'campaign', $7, 'body1'),
+			($3, '66666666-6666-6666-6666-666666666663', 'out', 'campaign', $7, 'body1'),
+			($4, '66666666-6666-6666-6666-666666666664', 'out', 'campaign', $7, 'body1'),
+			($5, '66666666-6666-6666-6666-666666666661', 'out', 'campaign', $8, 'body2'),
+			($6, '66666666-6666-6666-6666-666666666662', 'out', 'campaign', $8, 'body2')
 	`, br1, br2, br3, br4, br5, br6, batch1ID, batch2ID)
 	if err != nil {
-		t.Fatalf("insert batch_recipients fixtures: %v", err)
+		t.Fatalf("insert message fixtures: %v", err)
 	}
 
-	// Insert deliveries respecting UNIQUE (batch_recipient_id, channel)
+	// One delivery per message and channel.
 	_, err = pool.Exec(ctx, `
-		INSERT INTO deliveries (id, batch_recipient_id, channel, status, parts, provider_message_id)
+		INSERT INTO deliveries (id, message_id, channel, status, parts, provider_message_id, provider, to_address, from_address)
 		VALUES 
-			('55555555-5555-5555-5555-555555555551', $1, 'sms', 'delivered', 2, 'sms-1'),
-			('55555555-5555-5555-5555-555555555552', $2, 'sms', 'sent', 3, 'sms-2'),
-			('55555555-5555-5555-5555-555555555553', $3, 'sms', 'failed', 1, 'sms-3'),
-			('55555555-5555-5555-5555-555555555554', $4, 'sms', 'pending', 1, 'sms-4'),
-			('55555555-5555-5555-5555-555555555555', $4, 'email', 'delivered', 1, 'email-5'),
-			('55555555-5555-5555-5555-555555555556', $5, 'sms', 'delivered', 2, 'sms-6'),
-			('55555555-5555-5555-5555-555555555557', $6, 'sms', 'failed', 1, NULL)
+			('55555555-5555-5555-5555-555555555551', $1, 'sms', 'delivered', 2, 'sms-1', 'fake', '+48500100101', 'SZKOLA'),
+			('55555555-5555-5555-5555-555555555552', $2, 'sms', 'sent', 3, 'sms-2', 'fake', '+48500100101', 'SZKOLA'),
+			('55555555-5555-5555-5555-555555555553', $3, 'sms', 'failed', 1, 'sms-3', 'fake', '+48500100101', 'SZKOLA'),
+			('55555555-5555-5555-5555-555555555554', $4, 'sms', 'queued', 1, 'sms-4', 'fake', '+48500100101', 'SZKOLA'),
+			('55555555-5555-5555-5555-555555555555', $4, 'email', 'delivered', 1, 'email-5', 'mailpit', 'jan@example.test', 'no-reply@example.test'),
+			('55555555-5555-5555-5555-555555555556', $5, 'sms', 'delivered', 2, 'sms-6', 'fake', '+48500100101', 'SZKOLA'),
+			('55555555-5555-5555-5555-555555555557', $6, 'sms', 'failed', 1, NULL, 'fake', '+48500100101', 'SZKOLA')
 	`, br1, br2, br3, br4, br5, br6)
 	if err != nil {
 		t.Fatalf("insert deliveries fixtures: %v", err)
@@ -103,15 +112,15 @@ func TestPGUsageStore_CostsUseBatchPriceAndSkipSimulated(t *testing.T) {
 
 	// Batch 1 was priced at 0.08 zł per part (7 parts), batch 2 at 0.10 zł (3 parts).
 	if _, err := pool.Exec(ctx, `
-		UPDATE message_batches SET sms_part_count = 7, estimated_cost = 0.56 WHERE id = $1;
+		UPDATE campaigns SET sms_part_count = 7, estimated_cost = 0.56 WHERE id = $1;
 	`, batch1ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE message_batches SET sms_part_count = 3, estimated_cost = 0.30 WHERE id = $1`, batch2ID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE campaigns SET sms_part_count = 3, estimated_cost = 0.30 WHERE id = $1`, batch2ID); err != nil {
 		t.Fatal(err)
 	}
 	// The "sent" 3-part SMS of batch 1 was only simulated.
-	if _, err := pool.Exec(ctx, `UPDATE deliveries SET provider_message_id = 'dryrun-sms-x-1' WHERE provider_message_id = 'sms-2'`); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE deliveries SET simulated = true WHERE provider_message_id = 'sms-2'`); err != nil {
 		t.Fatal(err)
 	}
 	// The delivered 2-part SMS of batch 2 was retried once after a billed failure.

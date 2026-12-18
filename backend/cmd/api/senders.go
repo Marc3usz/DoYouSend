@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Marc3usz/DoYouSend/backend/internal/delivery"
+	"github.com/Marc3usz/DoYouSend/backend/internal/campaigns"
 	"github.com/Marc3usz/DoYouSend/backend/internal/iam"
 	"github.com/Marc3usz/DoYouSend/backend/internal/platform/httpx"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
@@ -67,24 +67,24 @@ func (r senderResolver) CheckSender(ctx context.Context, authorID string, from p
 	}
 	err = r.svc.MaySendFrom(ctx, senders.User{ID: u.ID, Email: u.Email, FullName: u.FullName}, from.Email)
 	if errors.Is(err, senders.ErrNotAllowed) {
-		return fmt.Errorf("%w: %w", delivery.ErrSenderNotAllowed, err)
+		return fmt.Errorf("%w: %w", campaigns.ErrSenderNotAllowed, err)
 	}
 	return err
 }
 
-func (r senderResolver) ResolveSender(ctx context.Context, userID, senderID string) (delivery.EmailSender, error) {
+func (r senderResolver) ResolveSender(ctx context.Context, userID, senderID string) (campaigns.EmailSender, error) {
 	u, ok := sendersUser(ctx)
 	if !ok || u.ID != userID {
-		return delivery.EmailSender{}, fmt.Errorf("resolve sender: no signed-in author: %w", delivery.ErrSenderNotAllowed)
+		return campaigns.EmailSender{}, fmt.Errorf("resolve sender: no signed-in author: %w", campaigns.ErrSenderNotAllowed)
 	}
-	from, replyTo, err := r.svc.ResolveSender(ctx, u, senderID)
+	kind, from, replyTo, err := r.svc.ResolveSenderKind(ctx, u, senderID)
 	if errors.Is(err, senders.ErrNotAllowed) {
-		return delivery.EmailSender{}, fmt.Errorf("%w: %w", delivery.ErrSenderNotAllowed, err)
+		return campaigns.EmailSender{}, fmt.Errorf("%w: %w", campaigns.ErrSenderNotAllowed, err)
 	}
 	if err != nil {
-		return delivery.EmailSender{}, err
+		return campaigns.EmailSender{}, err
 	}
-	return delivery.EmailSender{From: from, ReplyTo: replyTo}, nil
+	return campaigns.EmailSender{From: from, ReplyTo: replyTo, Kind: string(kind)}, nil
 }
 
 // domainAPI adapts the e-mail operator's domain authentication to senders.
@@ -146,7 +146,7 @@ const (
 // the current provider of a channel, to check the configuration. E-mail goes
 // to the administrator's own address unless "to" is given; SMS needs "to".
 // It honours DRY_RUN like every send and logs no address.
-func handleTestMessage(live *setup.Live, auditor *iam.Service, logger *slog.Logger) http.Handler {
+func handleTestMessage(live *setup.Live, settingsSvc *settings.Service, auditor *iam.Service, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Channel string `json:"channel"`
@@ -181,9 +181,26 @@ func handleTestMessage(live *setup.Live, auditor *iam.Service, logger *slog.Logg
 
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		res, err := live.Provider(channel).Send(ctx, providers.Message{
-			RecipientID: "test-" + actor.ID, To: to, Subject: testSubject, Body: testBody,
-		})
+		var (
+			msgID string
+			err   error
+		)
+		if channel == providers.ChannelEmail {
+			var res providers.Result
+			res, err = live.Email().Send(ctx, providers.Message{
+				RecipientID: "test-" + actor.ID, To: to, Subject: testSubject, Body: testBody,
+			})
+			msgID = res.ProviderMessageID
+		} else {
+			snap := settingsSvc.Current()
+			from := snap.Value(settings.KeySMSSenderName)
+			if n := snap.Value(settings.KeySMSTwoWayNumber); n != "" {
+				from = n
+			}
+			var res providers.SMSResult
+			res, err = live.SMS().SendSMS(ctx, providers.SMSBatch{From: from, Body: testBody, To: []string{to}})
+			msgID = res.ProviderMessageID
+		}
 		if err != nil {
 			// Not err itself: an SMTP or SendGrid reply may quote the address.
 			logger.Warn("test message failed", "channel", channel, "user_id", actor.ID, "reason", providerErrorText(err))
@@ -194,7 +211,7 @@ func handleTestMessage(live *setup.Live, auditor *iam.Service, logger *slog.Logg
 		auditor.Record(r.Context(), actor.ID, actionTestMessageSent, "settings", "", map[string]string{
 			"channel": string(channel), "dryRun": fmt.Sprint(dryRun),
 		})
-		httpx.JSON(w, http.StatusOK, map[string]any{"dryRun": dryRun, "providerMessageId": res.ProviderMessageID})
+		httpx.JSON(w, http.StatusOK, map[string]any{"dryRun": dryRun, "providerMessageId": msgID})
 	})
 }
 
