@@ -1,0 +1,28 @@
+Delivered-To: r+abcdefghijklmnopqrstuvwxyz234567@odp.szkola.example.test
+From: "Jan Kowalski" <rodzic1@example.test>
+To: =?UTF-8?Q?Szko=C5=82a?= <r+abcdefghijklmnopqrstuvwxyz234567@odp.szkola.example.test>
+Subject: =?UTF-8?Q?Re:_Zebranie_w_pi=C4=85tek?=
+Message-ID: <CAF-gmail-1@mail.example.test>
+In-Reply-To: <m-11111111-2222-4333-8444-555555555555@odp.szkola.example.test>
+References: <m-11111111-2222-4333-8444-555555555555@odp.szkola.example.test>
+Date: Fri, 18 Dec 2026 10:00:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+Dzi=C4=99kuj=C4=99, b=C4=99d=C4=99 na zebraniu.
+
+W dniu pt., 18 gru 2026 o 09:00 Szko=C5=82a <r+abcdefghijklmnopqrstuvwxyz234=
+567@odp.szkola.example.test> napisa=C5=82(a):
+
+> Dzie=C5=84 dobry Jan, zebranie w pi=C4=85tek.
+
+--b1
+Content-Type: text/html; charset="UTF-8"
+
+<div>Dziekuje</div>
+--b1--
+

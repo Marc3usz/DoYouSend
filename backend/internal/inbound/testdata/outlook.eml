@@ -1,0 +1,21 @@
+From: Anna Nowak <rodzic2@example.test>
+To: <r+zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz@odp.szkola.example.test>
+Subject: RE: Zebranie
+Message-ID: <outlook-2@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="m"
+
+--m
+Content-Type: text/plain; charset="windows-1250"
+Content-Transfer-Encoding: base64
+
+TmllIGRhbSByYWR5IGJ55iwgcHJvc3rqIG8gaW5ueSB0ZXJtaW4uDQoNCk9kOiBTemtvs2EgPGFAZXhhbXBsZS50ZXN0Pg0KV3lzs2FubzogcGm5dGVrDQpUZW1hdDogWmVicmFuaWUNCg0KRHppZfEgZG9icnk=
+
+--m
+Content-Type: application/pdf; name="zgoda.pdf"
+Content-Disposition: attachment; filename="zgoda.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQK
+--m--
+
