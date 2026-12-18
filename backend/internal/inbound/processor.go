@@ -183,18 +183,24 @@ func (p *Processor) handle(ctx context.Context, ev Event) (string, error) {
 		if err != nil {
 			return "", permanent{"malformed sendgrid events"}
 		}
-		matched := 0
+		matched, foreign := 0, 0
 		for _, se := range events {
 			ok, err := p.status.ApplyStatus(ctx, se)
 			if err != nil {
 				p.logger.Error("inbound: apply status", "event_id", ev.ID, "err", err)
 				return "", err
 			}
-			if ok {
+			switch {
+			case ok:
 				matched++
+			case se.DeliveryID == "":
+				// Every outbox e-mail carries its delivery ID; one without it is
+				// not ours to wait for (a test message from the panel, another
+				// application on the account).
+				foreign++
 			}
 		}
-		if matched < len(events) {
+		if matched+foreign < len(events) {
 			return "", errUnmatched
 		}
 		return fmt.Sprintf("statuses:%d", matched), nil
