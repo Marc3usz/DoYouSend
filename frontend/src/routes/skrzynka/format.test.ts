@@ -4,9 +4,11 @@ import {
 	defaultReplyChannel,
 	deliveryText,
 	hasQuote,
+	neighbourId,
 	personText,
 	previewText,
 	replyChannels,
+	shortDateText,
 	shownBody,
 	stateParam,
 	viewParam
@@ -90,5 +92,38 @@ describe('reply channel', () => {
 		);
 		expect(defaultReplyChannel(conv({ canEmail: false, canSms: false }))).toBeNull();
 		expect(replyChannels(conv({ smsOptedOut: true }))[1]?.why).toBe('wypisał(a) się z SMS-ów');
+	});
+});
+
+describe('shortDateText', () => {
+	const now = new Date('2026-12-22T09:00:00Z'); // 10:00 in Warsaw
+
+	it.each([
+		['2026-12-22T07:05:00Z', '08:05'],
+		['2026-12-21T23:30:00Z', '00:30'], // already the 22nd in Warsaw
+		['2026-12-21T22:59:00Z', 'wczoraj'],
+		['2026-12-20T10:00:00Z', '20 gru'],
+		['2025-12-22T09:00:00Z', '22 gru 2025']
+	])('%s is %s', (iso, want) => {
+		expect(shortDateText(iso, now)).toBe(want);
+	});
+
+	it('knows yesterday across a clock change', () => {
+		// 25 October 2026 lasts 25 hours in Warsaw.
+		expect(shortDateText('2026-10-24T22:10:00Z', new Date('2026-10-26T22:00:00Z'))).toBe('wczoraj');
+	});
+});
+
+describe('neighbourId', () => {
+	const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+
+	it('takes the next one, then the previous one', () => {
+		expect(neighbourId(items, 'a')).toBe('b');
+		expect(neighbourId(items, 'c')).toBe('b');
+	});
+
+	it('has none for the only one or one that is not listed', () => {
+		expect(neighbourId([{ id: 'a' }], 'a')).toBeNull();
+		expect(neighbourId(items, 'x')).toBeNull();
 	});
 });

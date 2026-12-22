@@ -111,3 +111,28 @@ export function defaultReplyChannel(c: ConversationSummary): Channel | null {
 	if (c.lastInboundChannel && usable.includes(c.lastInboundChannel)) return c.lastInboundChannel;
 	return usable[0] ?? null;
 }
+
+const warsaw = (options: Intl.DateTimeFormatOptions, locale = 'pl-PL') =>
+	new Intl.DateTimeFormat(locale, { ...options, timeZone: 'Europe/Warsaw' });
+const time = warsaw({ timeStyle: 'short' });
+const dayMonth = warsaw({ day: 'numeric', month: 'short' });
+const dayMonthYear = warsaw({ day: 'numeric', month: 'short', year: 'numeric' });
+const isoDay = warsaw({ dateStyle: 'short' }, 'sv-SE');
+
+/** A date as short as a list allows: "14:32", "wczoraj", "3 gru", "3 gru 2025". */
+export function shortDateText(iso: string, now: Date = new Date()): string {
+	const at = new Date(iso);
+	const day = isoDay.format(at);
+	const today = isoDay.format(now);
+	if (day === today) return time.format(at);
+	// Compared as calendar days: a day is not always 24 hours long.
+	if (Date.parse(today) - Date.parse(day) === 86_400_000) return 'wczoraj';
+	return (day.slice(0, 4) === today.slice(0, 4) ? dayMonth : dayMonthYear).format(at);
+}
+
+/** The conversation to open once `id` leaves the list: the one below, else above. */
+export function neighbourId(items: { id: string }[], id: string): string | null {
+	const i = items.findIndex((c) => c.id === id);
+	if (i === -1) return null;
+	return (items[i + 1] ?? items[i - 1])?.id ?? null;
+}

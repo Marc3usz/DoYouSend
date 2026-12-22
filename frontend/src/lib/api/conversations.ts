@@ -116,6 +116,11 @@ export function markRead(id: string, fetch?: typeof globalThis.fetch): Promise<v
 	return api<void>(`/conversations/${encodeURIComponent(id)}/read`, { method: 'POST', fetch });
 }
 
+/** Puts the latest answer back among the unread ones, for this user only. */
+export function markUnread(id: string, fetch?: typeof globalThis.fetch): Promise<void> {
+	return api<void>(`/conversations/${encodeURIComponent(id)}/read`, { method: 'DELETE', fetch });
+}
+
 export type ReplyRequest = {
 	body: string;
 	/** E-mail only; empty: "Re: <subject of the campaign>". */
