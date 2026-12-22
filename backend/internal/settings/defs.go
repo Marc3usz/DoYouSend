@@ -13,12 +13,14 @@ package settings
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/Marc3usz/DoYouSend/backend/internal/integrations/notion"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/sms/smsplanet"
+	"github.com/Marc3usz/DoYouSend/backend/internal/retention"
 )
 
 // Kind is how a setting is edited and validated.
@@ -102,6 +104,8 @@ const (
 	KeySMSReplyWindowDays    = "sms_reply_window_days"
 	KeySMSAmbiguousReply     = "sms_ambiguous_reply"
 	KeySMSOptOutKeywords     = "sms_optout_keywords"
+	KeySMSOptOutConfirmation = "sms_optout_confirmation"
+	KeyMessageRetentionDays  = "message_retention_days"
 	KeyAdminReassignOnReply  = "admin_reassign_on_reply"
 	KeyNotionToken           = "notion_token"
 	KeyNotionDatabaseID      = "notion_database_id"
@@ -175,6 +179,10 @@ var defs = []Def{
 	{Key: KeySMSAmbiguousReply, Env: "SMS_AMBIGUOUS_REPLY", Group: GroupReplies, Kind: KindEnum, Default: "last_sender",
 		Options: []string{"last_sender", "admin_queue"}},
 	{Key: KeySMSOptOutKeywords, Env: "SMS_OPTOUT_KEYWORDS", Group: GroupReplies, Kind: KindText, Default: "STOP,REZYGNUJE", Normalize: keywordList},
+	// SMS sent once to somebody who opted out with a keyword. Empty: none.
+	{Key: KeySMSOptOutConfirmation, Env: "SMS_OPTOUT_CONFIRMATION", Group: GroupReplies, Kind: KindText},
+	// After how many days the text of answers and replies is removed. 0: never.
+	{Key: KeyMessageRetentionDays, Env: "MESSAGE_RETENTION_DAYS", Group: GroupReplies, Kind: KindInt, Default: "0", Normalize: retentionDays},
 	{Key: KeyAdminReassignOnReply, Env: "ADMIN_REASSIGN_ON_REPLY", Group: GroupReplies, Kind: KindBool, Default: "false"},
 
 	{Key: KeyNotionToken, Env: "NOTION_TOKEN", Group: GroupNotion, Kind: KindSecret},
@@ -238,6 +246,15 @@ func positive(v string) (string, error) {
 		return "", errors.New("must be at least 1")
 	}
 	return v, nil
+}
+
+// retentionDays accepts 0 (keep everything) or at least retention.MinDays.
+func retentionDays(v string) (string, error) {
+	n, err := strconv.Atoi(v)
+	if err != nil || (n != 0 && n < retention.MinDays) {
+		return "", fmt.Errorf("must be 0 (keep everything) or at least %d", retention.MinDays)
+	}
+	return strconv.Itoa(n), nil
 }
 
 // keywordList tidies "stop, nie" into "STOP,NIE".

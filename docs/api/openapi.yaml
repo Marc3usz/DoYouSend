@@ -940,7 +940,8 @@ paths:
         Tresc wysylana bajt w bajt (bez skracania i bez szablonu), temat dotyczy tylko e-maila.
         Bez channels backend wybiera kanal, ktorym odbiorca ostatnio odpisal; gdy nie odpisal,
         wszystkie dzialajace kanaly (e-mail i SMS). Kanal, z ktorego odbiorca sie wypisal -> 422 opted_out; brak dzialajacego
-        kanalu -> 422 no_channel. Idempotency-Key jak w POST /batches: powtorzenie z ta sama
+        kanalu -> 422 no_channel. Odpowiedz SMS dluzsza niz limit czesci (sms_max_parts, przy
+        SMSPlanet najwyzej 6) -> 422 too_long; nic nie jest skracane. Idempotency-Key jak w POST /batches: powtorzenie z ta sama
         trescia zwraca istniejaca wiadomosc (200).
       parameters:
         - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
@@ -1878,7 +1879,8 @@ components:
                  sms_two_way_number, sms_sender_name, sms_test_mode, sms_price_per_part_pln, sms_chunk_size,
                  app_url, allow_replies_default, reply_routing_default, notify_on_reply_default,
                  inbound_email_domain, inbound_email_token, inbound_spam_threshold, reply_window_days,
-                 sms_reply_window_days, sms_ambiguous_reply, sms_optout_keywords, admin_reassign_on_reply,
+                 sms_reply_window_days, sms_ambiguous_reply, sms_optout_keywords, sms_optout_confirmation,
+                 message_retention_days, admin_reassign_on_reply,
                  notion_token, notion_database_id, notion_data_source_id, notion_property_map,
                  email_reply_to, email_sender_default, sms_max_parts]
           description: |
@@ -1901,7 +1903,10 @@ components:
             e-mail ida prosto do skrzynki nadawcy), inbound_email_token, inbound_spam_threshold
             (0 = nie odrzucaj), reply_window_days i sms_reply_window_days (okno dopasowania odpowiedzi
             po adresie lub numerze), sms_ambiguous_reply (last_sender | admin_queue),
-            sms_optout_keywords (slowa rezygnacji, np. STOP,REZYGNUJE; samo NIE nie wypisuje, bo to zwykla odpowiedz na pytanie), admin_reassign_on_reply.
+            sms_optout_keywords (slowa rezygnacji, np. STOP,REZYGNUJE; samo NIE nie wypisuje, bo to zwykla odpowiedz na pytanie),
+            sms_optout_confirmation (SMS wysylany raz po rezygnacji slowem; pusty: brak),
+            message_retention_days (po ilu dniach usuwac tresc odpowiedzi; 0 = nigdy, inaczej 30-1000),
+            admin_reassign_on_reply.
             Ustawienia osoby (users) i skrzynki nadawcy (sender addresses) nadpisuja routing i
             powiadomienia; kampania moze nadpisac allowReplies i replyRouting.
         group:   { type: string, enum: [general, email, sms, replies, notion] }
@@ -2276,6 +2281,7 @@ components:
             - conflict             # PATCH /conversations/{id}: odbiorca ma juz watek z tym wlascicielem (409)
             - no_channel           # POST /conversations/{id}/messages: odbiorca nie ma zadnego dzialajacego kanalu (422)
             - opted_out            # POST /conversations/{id}/messages: odbiorca wypisal sie z wybranego kanalu (422)
+            - too_long             # POST /conversations/{id}/messages: za duzo czesci SMS (422)
             - internal
         message: { type: string, description: "Szczegol diagnostyczny po angielsku, nie do wyswietlania wprost" }
         fields:

@@ -84,6 +84,9 @@
   (`recipient_opt_out`), tak jak przekazanie wątku (`conversation_reassigned`).
 - Symulator odpowiedzi działa tylko przy `DRY_RUN`; zdarzenie symulatora przetwarzane po
   wyłączeniu `DRY_RUN` trafia do martwych, zamiast wysłać prawdziwą wiadomość.
-- **Brakuje jeszcze retencji treści wiadomości** w wątkach (`messages.redacted_at` istnieje
-  w schemacie, ale nic go nie ustawia), choć `description.md` ją zapowiada. Do zrobienia: zadanie
-  okresowe i ustawienie okresu w panelu.
+- **Retencja.** Po liczbie dni z ustawienia „Usuwaj treść odpowiedzi po” (`MESSAGE_RETENTION_DAYS`,
+  co najmniej 30) API co godzinę usuwa na stałe treść, temat i nazwy załączników odpowiedzi,
+  odpisów i powiadomień dla pracowników oraz surowe dane nieprzetworzonych zdarzeń. Zostaje, kto,
+  kiedy i jakim kanałem pisał, oraz treść wysyłek, bo historii komunikacji wymaga `description.md`.
+  Domyślnie retencja jest **wyłączona** (0): okres musi świadomie wybrać administrator, bo
+  usunięcia nie da się cofnąć. Kopie zapasowe bazy trzeba kasować osobno, w tym samym rytmie.

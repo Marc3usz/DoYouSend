@@ -152,6 +152,7 @@ func sendDefaults(s settings.Snapshot, live *setup.Live) conversations.SendDefau
 		ReplyDomain:          replyDomain(s),
 		DryRun:               dryRun(s, live),
 		SMSFrom:              smsFrom,
+		SMSMaxParts:          smsMaxParts(s),
 		EmailProvider:        live.Email().Name(),
 		SMSProvider:          live.SMS().Name(),
 		ReassignOnAdminReply: s.Flag(settings.KeyAdminReassignOnReply),
@@ -174,9 +175,9 @@ func replyDomain(s settings.Snapshot) string {
 	return s.Value(settings.KeyInboundEmailDomain)
 }
 
-// smsMaxParts is the part limit campaigns are checked against before anything
-// is sent: the panel's setting, capped by what SMSPlanet accepts (it rejects a
-// longer message with error 104, after the campaign was already confirmed).
+// smsMaxParts is the part limit campaigns and replies are checked against before
+// anything is sent: the panel's setting, capped by what SMSPlanet accepts (it rejects a
+// longer message with error 104, after the message was already confirmed).
 func smsMaxParts(s settings.Snapshot) int {
 	n := s.SMSMaxParts()
 	if s.Value(settings.KeySMSProvider) == "smsplanet" && (n <= 0 || n > smsplanet.MaxParts) {
@@ -200,6 +201,7 @@ func inboundConfig(s settings.Snapshot, live *setup.Live) inbound.Config {
 			SMSReplyWindowDays: s.Int(settings.KeySMSReplyWindowDays),
 			SMSAmbiguous:       s.Value(settings.KeySMSAmbiguousReply),
 			OptOutKeywords:     keywords,
+			OptOutConfirmation: s.Value(settings.KeySMSOptOutConfirmation),
 			DefaultRouting:     s.Value(settings.KeyReplyRoutingDefault),
 			DefaultNotify:      s.Value(settings.KeyNotifyOnReplyDefault),
 			AppURL:             s.Value(settings.KeyAppURL),

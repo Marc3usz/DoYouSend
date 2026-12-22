@@ -26,16 +26,14 @@ większy PR, **L** kilka PR-ów.
 | Zaznacz wiele i zarchiwizuj | Po jednym wątku |
 | Zaplanuj wysyłkę | Brak, choć `description.md` wymienia statusy „wersja robocza”, „zaplanowana” i „anulowana” |
 
-## Etap 0. Domknięcie wersji 2.0
+## Etap 0. Domknięcie wersji 2.0 (zrobione 2026-12-22)
 
-Bez tego nie warto budować wygody na wierzchu.
-
-- Uzgadnianie statusów SMSPlanet przez `getMessageInfo` (M)
-- Usuwanie treści po okresie retencji ustawionym w panelu (M)
-- Limit części SMS w odpowiedziach 1:1 (S)
-- Spóźnione zdarzenie SendGrid nie rusza ponowionej wysyłki (S)
-- SMS potwierdzający rezygnację, włączany w panelu (S)
-- Format SMS-ów przychodzących sprawdzony na prawdziwym koncie SMSPlanet (S, **czeka na konto**)
+- [x] Uzgadnianie statusów SMSPlanet przez `getMessageInfo`
+- [x] Usuwanie treści po okresie retencji ustawionym w panelu (domyślnie wyłączone)
+- [x] Limit części SMS w odpowiedziach 1:1
+- [x] Spóźnione zdarzenie SendGrid nie rusza ponowionej wysyłki
+- [x] SMS potwierdzający rezygnację, włączany w panelu
+- [ ] Format SMS-ów przychodzących sprawdzony na prawdziwym koncie SMSPlanet (**czeka na konto**)
 
 ## Etap 1. Znajomy układ i odruchy
 
@@ -109,7 +107,7 @@ jednym kliknięciem.
 
 ## Kolejność
 
-1. Etap 0.
+1. Etap 0: został tylko test na prawdziwym koncie SMSPlanet.
 2. **Pierwsza paczka:** 1.1, 1.3, 1.4, 1.5, 1.6 i 1.8. Po niej skrzynka zachowuje się jak poczta.
 3. **Druga paczka:** 2.1, 2.2 i 2.5, żeby nic nie ginęło i dało się cofnąć pomyłkę.
 4. Potem 2.3 (jest w specyfikacji), 3.1 i 3.2. Resztę ustawiamy po uwagach nauczycieli.

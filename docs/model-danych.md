@@ -92,7 +92,8 @@ a odpowiedzi trafiają jednoznacznie do nich.
 - `rfc_message_id`, `in_reply_to`: nagłówki odpowiedzi e-mail; unikalny indeks odrzuca tę samą
   odpowiedź dostarczoną dwa razy.
 - `attachments`: tylko metadane załączników odpowiedzi; treść jest odrzucana.
-- `redacted_at`: retencja wyczyściła treść.
+- `redacted_at`: retencja wyczyściła treść (`body`, `body_stripped`, `subject`, `attachments`).
+  Nie dotyczy `kind = campaign`.
 - `provider_event_id` (migracja 0003): zdarzenie operatora, z którego powstała odpowiedź
   odbiorcy albo odpowiedź pracownika ze skrzynki. Unikalne, więc ponowne przetworzenie tego
   samego zdarzenia niczego nie dubluje.
@@ -104,6 +105,9 @@ a odpowiedzi trafiają jednoznacznie do nich.
   wysyłki. `simulated`: DRY_RUN albo tryb testowy operatora.
 - `dry_run` (migracja 0002): wiersz zakolejkowany przy DRY_RUN. Worker zawsze go symuluje, nawet
   gdy przed wysyłką włączono prawdziwą wysyłkę; ponowienie tego nie zmienia.
+- `send_seq` (migracja 0004): numer wysłania wiersza, rośnie i nigdy się nie zeruje. SendGrid
+  odsyła go w zdarzeniach, więc spóźniony raport o poprzedniej próbie nie zmienia statusu nowej.
+- `report_checked_at` (migracja 0004): kiedy ostatnio pytaliśmy bramkę o SMS bez raportu.
 - `to_address`, `from_address`: znormalizowany adresat i nadawca. Służą do dopasowania raportów
   doręczeń i odpowiedzi SMS.
 - `attempts`, `next_attempt_at`, `locked_until`, `locked_by`: kolejka. Worker pobiera wiersze

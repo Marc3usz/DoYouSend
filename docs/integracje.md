@@ -184,8 +184,10 @@ API 2.3.0: https://smsplanet.pl/doc/slate/index.html.
   Dokumentacja nie opisuje kodów HTTP, więc klient zawsze najpierw szuka w treści `errorCode`.
   Tekst `errorMsg` nie trafia do komunikatu błędu (może zawierać numer).
 - **ID buforowane `B-…`:** bramka kolejkuje żądania powyżej ok. 30/min. Takie ID działa tylko
-  w `getMessageInfo`. Nie wiadomo, czy raport doręczenia niesie ID `B-…` czy końcowe — atrapa
-  zakłada gorszy wariant (końcowe), do sprawdzenia na prawdziwym koncie.
+  w `getMessageInfo`. Dokumentacja nie mówi, czy raport doręczenia niesie ID `B-…` czy końcowe.
+  Obsługujemy oba: raport z nieznanym ID dopasowujemy po numerze, nadawcy i godzinie wysłania
+  (± 30 min) do jedynego SMS-a z ID `B-…` albo z niepewnym wynikiem (`unknown`). Gdy pasuje więcej
+  niż jeden albo do tego numeru właśnie coś wychodzi, raport czeka na kolejną próbę.
 - **Raporty doręczeń:** webhook `MESSAGE_NOTIFICATION_WEBHOOK` (jeden na konto, rejestrowany
   przez API). Nagłówek `Signature` = Base64(HMAC-SHA256(surowe ciało, Signature Key z panelu));
   wektor testowy z dokumentacji jest w testach. Wszystkie wartości to napisy (`"delivered":"true"`),
@@ -194,6 +196,11 @@ API 2.3.0: https://smsplanet.pl/doc/slate/index.html.
   1000 ID. Odpowiedź to CSV bez ID wiadomości przy wierszach; przy kilku ID klient zakłada
   kolejność sekcji jak w żądaniu, a gdy liczba sekcji się nie zgadza, zgłasza błąd
   `ambiguous_info` (wtedy pytamy o jedno ID naraz).
+- **Uzgadnianie brakujących raportów** (`outbox.Reconciler`): co ok. 3 minuty API pyta
+  o SMS-y, które od 15 minut do 72 godzin mają status „wysłano” bez raportu. Doręczone
+  i niedoręczone dostają końcowy status. Numer, którego bramka nie wymienia, choć wymienia inne
+  z tego samego żądania, dostaje błąd „bramka pominęła ten numer” i można go ponowić. Przy
+  `DRY_RUN` nikogo nie pytamy.
 - **Konto:** saldo (`getBalance`), numery 2WAY (`getSenderFields`, `product=2WAY`), liczenie części,
   czarna lista (opt-out „STOP”), anulowanie zaplanowanej wysyłki.
 
@@ -228,6 +235,7 @@ spoza bazy tworzy wątek „nieznany nadawca” — oba w kolejce administratora
 **Rezygnacja.** Odpowiedź złożona z samego słowa z `SMS_OPTOUT_KEYWORDS` (domyślnie
 `STOP,REZYGNUJE`, bez rozróżniania wielkości liter i polskich znaków) wypisuje odbiorcę
 z SMS-ów. Kolejne kampanie pomijają ten kanał, a odpowiedź z aplikacji nim nie wyjdzie.
+Gdy `SMS_OPTOUT_CONFIRMATION` nie jest puste, ta osoba dostaje jeden SMS z potwierdzeniem.
 Administrator może cofnąć rezygnację w wątku (np. STOP wysłany przez pomyłkę).
 Słowa „NIE” celowo nie ma na liście domyślnej: rodzic odpowiadający „Nie” na pytanie ze
 szkoły nie chce się wypisywać.
@@ -453,6 +461,11 @@ wyliczoną w tej kolejności (późniejsza wygrywa):
 
 Powiadomienia i kopie wychodzą tą samą kolejką co reszta (outbox), ze wspólnego adresu
 `EMAIL_FROM`. Treść odpowiedzi SMS w kopii jest dokładnie taka, jak przyszła.
+
+**Odpowiedź pracownika, której nie da się przekazać** (rezygnacja odbiorcy, brak kontaktu, za długa
+na SMS, sam cytat): pracownik dostaje e-mail z powodem i linkiem do wątku, a zdarzenie trafia do
+martwych. Nadawca, którego adresu nie potwierdził SPF ani DKIM, nie dostaje nic, bo mógł to być
+ktoś podszywający się pod pracownika.
 
 ### 10.3. Symulator odpowiedzi (tylko `DRY_RUN`)
 

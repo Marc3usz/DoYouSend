@@ -100,7 +100,9 @@
 							? 'Ta osoba zrezygnowała z tego kanału. Wybierz inny.'
 							: code === 'no_channel'
 								? 'Brak kontaktu na tym kanale. Wybierz inny.'
-								: 'Nie udało się wysłać odpowiedzi. Spróbuj ponownie — nic nie wyjdzie dwa razy.';
+								: code === 'too_long'
+									? 'Odpowiedź jest za długa na SMS. Skróć ją albo wyślij e-mailem.'
+									: 'Nie udało się wysłać odpowiedzi. Spróbuj ponownie — nic nie wyjdzie dwa razy.';
 		} finally {
 			sending = false;
 		}

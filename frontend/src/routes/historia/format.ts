@@ -100,6 +100,10 @@ export function failureReasonText(reason: string): string {
 			r.includes('sender not verified'),
 			'operator nie przyjmuje adresu nadawcy — zweryfikuj go i wyślij ponownie'
 		],
+		[
+			r.includes('number skipped by the gateway'),
+			'bramka pominęła ten numer (nieprawidłowy albo na jej czarnej liście)'
+		],
 		[r.includes('recipient opted out'), 'odbiorca zrezygnował z tego kanału'],
 		[
 			r.includes('discarded by an administrator'),

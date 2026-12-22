@@ -151,7 +151,15 @@ export const settingLabels: Record<string, Label> = {
 	},
 	sms_optout_keywords: {
 		label: 'Słowa rezygnacji z SMS',
-		hint: 'Odpowiedź złożona tylko z jednego z nich wypisuje z SMS-ów, np. STOP, NIE.'
+		hint: 'Odpowiedź złożona tylko z jednego z nich wypisuje z SMS-ów, np. STOP, REZYGNUJE.'
+	},
+	sms_optout_confirmation: {
+		label: 'SMS potwierdzający rezygnację',
+		hint: 'Wysyłany raz, gdy ktoś wypisze się słowem rezygnacji. Puste = nic nie wysyłamy.'
+	},
+	message_retention_days: {
+		label: 'Usuwaj treść odpowiedzi po (dni, 0 = nigdy)',
+		hint: 'Dotyczy odpowiedzi odbiorców i pracowników. Usuniętej treści nie da się przywrócić. Treść wysyłek w historii zostaje.'
 	},
 	admin_reassign_on_reply: {
 		label: 'Odpowiedź administratora przejmuje rozmowę',
@@ -258,6 +266,7 @@ export const layout = {
 			'reply_routing_default',
 			'notify_on_reply_default',
 			'admin_reassign_on_reply',
+			'message_retention_days',
 			'app_url'
 		],
 		email: [
@@ -266,7 +275,12 @@ export const layout = {
 			'inbound_spam_threshold',
 			'reply_window_days'
 		],
-		sms: ['sms_reply_window_days', 'sms_ambiguous_reply', 'sms_optout_keywords']
+		sms: [
+			'sms_reply_window_days',
+			'sms_ambiguous_reply',
+			'sms_optout_keywords',
+			'sms_optout_confirmation'
+		]
 	},
 	notion: ['notion_token', 'notion_database_id', 'notion_data_source_id', 'notion_property_map']
 };
@@ -507,7 +521,9 @@ function fieldText(key: string): string {
 		case 'inbound_spam_threshold':
 			return 'Podaj liczbę całkowitą od 0 do 1000.';
 		case 'sms_optout_keywords':
-			return 'Podaj co najmniej jedno słowo, np. STOP, NIE.';
+			return 'Podaj co najmniej jedno słowo, np. STOP, REZYGNUJE.';
+		case 'message_retention_days':
+			return 'Podaj 0 (nigdy) albo liczbę dni od 30 do 1000.';
 		case 'notion_database_id':
 		case 'notion_data_source_id':
 			return 'Wklej link skopiowany z Notion albo identyfikator (32 znaki).';

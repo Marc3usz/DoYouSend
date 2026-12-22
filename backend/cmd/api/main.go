@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/setup"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/sms"
 	"github.com/Marc3usz/DoYouSend/backend/internal/recipients"
+	"github.com/Marc3usz/DoYouSend/backend/internal/retention"
 	"github.com/Marc3usz/DoYouSend/backend/internal/senders"
 	"github.com/Marc3usz/DoYouSend/backend/internal/settings"
 )
@@ -207,17 +209,25 @@ func main() {
 		}
 		eventsAdmin.Register(mux, adminOnly)
 
+		// SMS whose delivery report never came: the gateway is asked about them.
+		reconciler := outbox.NewReconciler(outboxStore, live.SMSReporter, outbox.ReconcileConfig{}, logger)
+		// Texts of answers and replies go after the period set in the panel.
+		retentionJob := retention.NewJob(retention.NewPGStore(pool), func() int {
+			return settingsSvc.Current().Int(settings.KeyMessageRetentionDays)
+		}, logger)
+
 		// Background work starts once this process owns the port (a second
 		// `make dev-api` exits before touching anything).
 		startWorkers = func() {
 			workCtx, cancelWork := context.WithCancel(context.Background())
-			done := make(chan struct{}, 2)
-			go func() { worker.Run(workCtx); done <- struct{}{} }()
-			go func() { processor.Run(workCtx); done <- struct{}{} }()
+			var wg sync.WaitGroup
+			for _, run := range []func(context.Context){worker.Run, processor.Run, reconciler.Run, retentionJob.Run} {
+				wg.Add(1)
+				go func() { defer wg.Done(); run(workCtx) }()
+			}
 			stopWorkers = func() {
 				cancelWork()
-				<-done
-				<-done
+				wg.Wait()
 			}
 		}
 
