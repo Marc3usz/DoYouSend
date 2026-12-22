@@ -7,14 +7,18 @@
 		sendReply,
 		setOptOut,
 		simulateAnswer,
-		updateConversation
+		updateConversation,
+		type Thread
 	} from '$lib/api/conversations';
 	import { errorBody } from '$lib/api/errors';
 	import type { Channel } from '$lib/api/recipients';
 	import Icon from '$lib/components/Icon.svelte';
 	import { askConfirm, toast } from '$lib/components/feedback.svelte';
+	import { onInboxRefresh, refreshInbox } from '$lib/inbox/refresh';
+	import { newIdempotencyKey } from '../../wiadomosci/send';
 	import type { PageProps } from './$types';
-	import { archive, changeState, listHref, putBackUnread, refreshInbox } from '../actions';
+	import { archive, changeState, listHref, putBackUnread } from '../actions';
+	import { listedConversations } from '../context';
 	import {
 		channelLabels,
 		dateTimeText,
@@ -26,29 +30,30 @@
 		shownBody,
 		stateLabels
 	} from '../format';
-	import { draftOf, keepDraft } from './drafts';
+	import { draftOf, keepDraft } from './drafts.svelte';
 
 	let { data }: Pick<PageProps, 'data'> = $props();
 
 	// Replaced by a fresher copy after a reply or a poll, until the page loads again.
-	// Two steps on purpose: refreshing only the list renews `data` as well, and
+	// Two steps on purpose: `data` is also renewed when only the list loads, which
 	// must not bring the older copy of the thread back.
 	const loaded = $derived(data.thread);
 	let thread = $derived(loaded);
 	// The component is created anew for every conversation (+page.svelte).
 	const id = untrack(() => data.thread.id);
 
+	const listed = listedConversations();
 	let gone = false;
 	onDestroy(() => (gone = true));
 
+	let round = 0;
 	async function refresh() {
-		try {
-			const fresh = await getThread(id);
-			if (!gone) thread = fresh;
-		} catch {
-			// Keep what is shown; the next action or poll tries again.
-		}
+		const mine = ++round;
+		const fresh = await getThread(id);
+		// A slower, older answer must not replace a newer one.
+		if (!gone && mine === round) thread = fresh;
 	}
+	onMount(() => onInboxRefresh(refresh));
 
 	/** Reading the thread takes it off the unread ones in the list and the menu. */
 	async function read() {
@@ -76,36 +81,50 @@
 		last.scrollIntoView({ block: box.height > innerHeight / 2 ? 'start' : 'center', behavior });
 	}
 
-	// New answers show up on their own. One that lands outside the window is
-	// announced instead of moving the page under somebody who is typing.
+	// New answers show up on their own, whatever brought them: the regular refresh,
+	// a reply just sent. They are announced instead of moving the page under
+	// somebody who is typing, and stay unread until somebody had them in sight.
 	const lastInbound = $derived(thread.messages.findLast((m) => m.direction === 'in')?.id);
+	let known = untrack(() => lastInbound);
 	let news = $state(false);
+	let unseen = false;
 	$effect(() => {
-		const timer = setInterval(async () => {
-			if (document.visibilityState !== 'visible') return;
-			const before = lastInbound;
-			await refresh();
-			if (gone || lastInbound === before) return;
-			news = true;
-			await read();
-		}, 20_000);
-		return () => clearInterval(timer);
+		if (lastInbound === known) return;
+		known = lastInbound;
+		news = true;
+		unseen = true;
 	});
+	function seen() {
+		if (!unseen) return;
+		unseen = false;
+		void read();
+	}
+	/** Somebody is at the computer; what is in the window counts as seen. */
+	function atWork() {
+		if (!unseen) return;
+		const box = list?.querySelector(`[data-message="${known}"]`)?.getBoundingClientRect();
+		if (box && box.top < innerHeight && box.bottom > 0) seen();
+	}
 	async function showNews() {
 		news = false;
+		seen();
 		await tick();
 		showLatest('smooth');
 	}
 
-	// While a reply is on its way, its status is checked every few seconds.
-	const waiting = $derived(
-		thread.messages.some((m) =>
+	// While a reply is on its way, its status is checked every few seconds; one that
+	// waits longer (a paused channel) follows with the regular refresh.
+	const isWaiting = (t: Thread) =>
+		t.messages.some((m) =>
 			(m.deliveries ?? []).some((d) => d.status === 'queued' || d.status === 'sending')
-		)
-	);
+		);
+	let checks = 0;
 	$effect(() => {
-		if (!waiting) return;
-		const timer = setTimeout(refresh, 3000);
+		if (!isWaiting(thread) || checks >= 10) return;
+		const timer = setTimeout(() => {
+			checks++;
+			void refresh().catch(() => {});
+		}, 3000);
 		return () => clearTimeout(timer);
 	});
 
@@ -114,36 +133,35 @@
 	const options = $derived(replyChannels(thread));
 	let picked = $state<Channel | 'auto'>('auto');
 	const channel = $derived(picked === 'auto' ? defaultReplyChannel(thread) : picked);
-	let sending = $state(false);
 	let replyError = $state<string | null>(null);
-	// The text and its key: repeating the same reply after an error never sends it
-	// twice. Kept when another conversation opens, apart for every user.
-	const draftId = untrack(() => `${data.me}:${id}`);
-	let draft = $state(draftOf(draftId));
-	$effect(() => keepDraft(draftId, { ...draft }));
+	// Kept when another conversation opens; the same object comes back with it.
+	const draft = untrack(() => draftOf(data.me, id));
+	onMount(() => keepDraft(data.me, id, draft));
 
 	async function onReply(event: SubmitEvent) {
 		event.preventDefault();
-		if (!channel || sending) return;
+		if (!channel || draft.sending) return;
 		if (!draft.body.trim()) {
 			replyError = 'Napisz odpowiedź.';
 			return;
 		}
-		sending = true;
+		draft.sending = true;
 		replyError = null;
-		const { body, key } = draft;
+		const by = channel;
 		try {
 			// The body goes exactly as typed: never trimmed or reformatted.
-			await sendReply(id, { body, channels: [channel] }, key);
-			keepDraft(draftId, { body: '', key });
-			draft = draftOf(draftId);
-			toast(channel === 'sms' ? 'Odpowiedź SMS wysłana.' : 'Odpowiedź e-mail wysłana.');
-			await Promise.all([refresh(), refreshInbox()]);
+			await sendReply(id, { body: draft.body, channels: [by] }, draft.key);
+			draft.sent();
+			checks = 0;
+			toast(by === 'sms' ? 'Odpowiedź SMS wysłana.' : 'Odpowiedź e-mail wysłana.');
 		} catch (err) {
 			const code = errorBody(err)?.code;
+			// An earlier version did go out although we saw an error. This text is a
+			// new reply then, but only its author can say whether to send it as well.
+			if (code === 'idempotency_conflict') draft.key = newIdempotencyKey();
 			replyError =
 				code === 'idempotency_conflict'
-					? 'Ta odpowiedź została już wysłana w innej treści. Odśwież stronę.'
+					? 'Wcześniejsza wersja tej odpowiedzi już wyszła, widać ją w rozmowie. Jeśli chcesz wysłać także tę, naciśnij „Wyślij” jeszcze raz.'
 					: code === 'invalid_input'
 						? 'Napisz odpowiedź.'
 						: code === 'opted_out'
@@ -156,8 +174,9 @@
 			// Somebody who already opened another conversation would not see it.
 			if (gone) toast(`${personText(thread)}: ${replyError} Treść czeka w rozmowie.`, 'error');
 		} finally {
-			sending = false;
+			draft.sending = false;
 		}
+		await refreshInbox();
 	}
 
 	function onKey(e: KeyboardEvent) {
@@ -198,7 +217,7 @@
 		try {
 			await updateConversation(thread.id, { ownerId });
 			toast('Rozmowa przekazana.');
-			await Promise.all([refresh(), refreshInbox()]);
+			await refreshInbox();
 		} catch (err) {
 			toast(
 				errorBody(err)?.code === 'conflict'
@@ -231,7 +250,7 @@
 		try {
 			await setOptOut(thread.recipientId, ch, optedOut);
 			toast(optedOut ? 'Zapisano rezygnację.' : 'Kanał przywrócony.');
-			await refresh();
+			await refreshInbox();
 		} catch {
 			toast('Nie udało się zmienić zgody.', 'error');
 		}
@@ -251,7 +270,7 @@
 			await simulateAnswer({ conversationId: thread.id, channel: simChannel, text: simText });
 			simText = '';
 			toast('Odpowiedź zasymulowana. Pojawi się za chwilę.', 'info');
-			setTimeout(refresh, 1500);
+			setTimeout(refreshInbox, 1500);
 		} catch {
 			toast('Nie udało się zasymulować odpowiedzi (brak kontaktu na tym kanale?).', 'error');
 		} finally {
@@ -261,6 +280,8 @@
 
 	let expanded = $state<Record<string, boolean>>({});
 </script>
+
+<svelte:window onpointerdown={atWork} onkeydown={atWork} onwheel={atWork} />
 
 <svelte:head>
 	<title>{personText(thread)} — Skrzynka — DoYouSend</title>
@@ -302,7 +323,7 @@
 				type="button"
 				class="ghost small"
 				disabled={busy}
-				onclick={() => during(() => archive(thread, data.conversations?.items ?? []))}
+				onclick={() => during(() => archive(thread, listed()))}
 				><Icon name="archive" /> Do archiwum</button
 			>
 		{/if}
@@ -357,7 +378,7 @@
 
 <ol class="messages" bind:this={list}>
 	{#each thread.messages as m (m.id)}
-		<li class={m.direction}>
+		<li class={m.direction} data-message={m.id}>
 			<div class="bubble">
 				<header>
 					{#if m.direction === 'in'}
@@ -427,6 +448,7 @@
 			placeholder="Napisz odpowiedź…"
 			onkeydown={onKey}
 			disabled={!channel}
+			readonly={draft.sending}
 		></textarea>
 		<div class="row">
 			<fieldset>
@@ -442,9 +464,9 @@
 					</label>
 				{/each}
 			</fieldset>
-			<button type="submit" class="primary" disabled={sending || !channel}>
+			<button type="submit" class="primary" disabled={draft.sending || !channel}>
 				<Icon name="send" />
-				{sending ? 'Wysyłanie…' : 'Wyślij'}
+				{draft.sending ? 'Wysyłanie…' : 'Wyślij'}
 			</button>
 		</div>
 		{#if !channel}

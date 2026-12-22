@@ -4,6 +4,8 @@ import {
 	defaultReplyChannel,
 	deliveryText,
 	hasQuote,
+	keepOpen,
+	listFilter,
 	neighbourId,
 	personText,
 	previewText,
@@ -125,5 +127,46 @@ describe('neighbourId', () => {
 	it('has none for the only one or one that is not listed', () => {
 		expect(neighbourId([{ id: 'a' }], 'a')).toBeNull();
 		expect(neighbourId(items, 'x')).toBeNull();
+	});
+});
+
+describe('listFilter', () => {
+	it('turns the address into a query', () => {
+		expect(
+			listFilter({
+				view: 'wszystkie',
+				state: 'archiwum',
+				unread: true,
+				q: '',
+				page: 3,
+				pageSize: 50
+			})
+		).toEqual({
+			owner: 'all',
+			state: 'archived',
+			unread: true,
+			q: undefined,
+			limit: 50,
+			offset: 100
+		});
+	});
+});
+
+describe('keepOpen', () => {
+	const [a, b, c] = ['a', 'b', 'c'].map((id) => conv({ id })) as [
+		ConversationSummary,
+		ConversationSummary,
+		ConversationSummary
+	];
+
+	it('leaves the open conversation where it was, now read', () => {
+		expect(keepOpen([a, b, c], [a, c], 'b')).toEqual([a, { ...b, unread: false }, c]);
+		expect(keepOpen([a, b, c], [], 'c')).toEqual([{ ...c, unread: false }]);
+	});
+
+	it('changes nothing when it is listed, or none is open', () => {
+		expect(keepOpen([a, b], [b, a], 'a')).toEqual([b, a]);
+		expect(keepOpen([a, b], [b], null)).toEqual([b]);
+		expect(keepOpen([a], [b], 'x')).toEqual([b]);
 	});
 });

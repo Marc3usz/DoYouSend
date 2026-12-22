@@ -1,15 +1,19 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { ConversationSummary } from '$lib/api/conversations';
+	import { listConversations, type ConversationSummary } from '$lib/api/conversations';
 	import Icon from '$lib/components/Icon.svelte';
 	import { toasts } from '$lib/components/feedback.svelte';
+	import { onInboxRefresh, refreshInbox } from '$lib/inbox/refresh';
 	import type { LayoutProps } from './$types';
-	import { archive, listHref, putBackUnread, refreshInbox, rowOf, threadHref } from './actions';
+	import { archive, listHref, putBackUnread, rowOf, threadHref } from './actions';
+	import { provideListedConversations } from './context';
 	import {
 		channelLabels,
 		dateTimeText,
+		keepOpen,
+		listFilter,
 		personText,
 		previewText,
 		shortDateText,
@@ -23,10 +27,26 @@
 	let { data, children }: LayoutProps = $props();
 
 	const openId = $derived(page.params.id ?? null);
-	const items = $derived(data.conversations?.items ?? []);
+	// Replaced by fresher copies until the filters change. Two steps on purpose:
+	// `data` is renewed by every navigation, and only a really new list may win.
+	const loaded = $derived(data.conversations);
+	let conversations = $derived(loaded);
+	const items = $derived(conversations?.items ?? []);
+	provideListedConversations(() => items);
 	const pages = $derived(
-		data.conversations ? Math.max(1, Math.ceil(data.conversations.total / data.pageSize)) : 1
+		conversations ? Math.max(1, Math.ceil(conversations.total / data.pageSize)) : 1
 	);
+
+	let round = 0;
+	async function reload() {
+		const mine = ++round;
+		const before = loaded;
+		const fresh = await listConversations(listFilter(data));
+		// Overtaken by a later refresh, or the filters changed meanwhile.
+		if (mine !== round || loaded !== before) return;
+		conversations = data.unread ? { ...fresh, items: keepOpen(items, fresh.items, openId) } : fresh;
+	}
+	onMount(() => onInboxRefresh(reload));
 
 	type Params = {
 		widok?: View;
@@ -67,7 +87,7 @@
 	// New answers show up on their own while somebody looks at the inbox.
 	$effect(() => {
 		const timer = setInterval(() => {
-			if (document.visibilityState === 'visible') void refreshInbox().catch(() => {});
+			if (document.visibilityState === 'visible') void refreshInbox();
 		}, 20_000);
 		return () => clearInterval(timer);
 	});
@@ -232,9 +252,9 @@
 			{/each}
 		</nav>
 
-		{#if data.failed}
+		{#if !conversations}
 			<p class="error" role="alert">Nie udało się wczytać skrzynki. Odśwież stronę.</p>
-		{:else if data.conversations && data.conversations.items.length === 0}
+		{:else if items.length === 0}
 			<div class="empty">
 				<Icon name="inbox" size={24} />
 				{#if data.q || data.unread || data.state}
@@ -250,9 +270,9 @@
 					<p>Nikt jeszcze nie odpowiedział. Odpowiedzi na Twoje wiadomości pojawią się tutaj.</p>
 				{/if}
 			</div>
-		{:else if data.conversations}
+		{:else}
 			<ul class="threads">
-				{#each data.conversations.items as c (c.id)}
+				{#each items as c (c.id)}
 					<li class:unread={c.unread}>
 						<a
 							id="rozmowa-{c.id}"

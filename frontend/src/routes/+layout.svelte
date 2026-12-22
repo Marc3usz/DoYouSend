@@ -1,5 +1,6 @@
 <script lang="ts">
 	import '../app.css';
+	import { onMount } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { navigating, page } from '$app/state';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
@@ -8,7 +9,9 @@
 	import Toaster from '$lib/components/Toaster.svelte';
 	import { navLinks, roleLabels } from '$lib/access';
 	import { unreadCount } from '$lib/api/conversations';
+	import { onInboxRefresh } from '$lib/inbox/refresh';
 	import type { LayoutProps } from './$types';
+	import { hasDrafts, keepDraftsOf } from './skrzynka/[id]/drafts.svelte';
 
 	let { data, children }: LayoutProps = $props();
 
@@ -42,19 +45,23 @@
 
 	// Unread answers: from the page load, then checked every minute while the
 	// tab is visible, so a new answer shows without a reload.
-	// invalidate('app:unread') brings fresh data, which replaces the polled number.
 	let unread = $derived(data.unread ?? 0);
 	$effect(() => {
 		if (!data.user) return;
-		const timer = setInterval(async () => {
-			if (document.visibilityState !== 'visible') return;
-			try {
-				unread = await unreadCount();
-			} catch {
-				// Keep the last number; the next tick tries again.
-			}
+		const timer = setInterval(() => {
+			// On a failure the last number stays; the next tick tries again.
+			if (document.visibilityState === 'visible') void countUnread().catch(() => {});
 		}, 60_000);
 		return () => clearInterval(timer);
+	});
+	async function countUnread() {
+		unread = await unreadCount();
+	}
+	onMount(() => onInboxRefresh(countUnread));
+
+	// Unsent replies wait in memory (skrzynka/[id]/drafts), for their author only.
+	$effect(() => {
+		if (data.user) keepDraftsOf(data.user.id);
 	});
 
 	// The menu on narrow screens; closes itself after every navigation.
@@ -74,7 +81,10 @@
 	});
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && (menuOpen = false)} />
+<svelte:window
+	onkeydown={(e) => e.key === 'Escape' && (menuOpen = false)}
+	onbeforeunload={(e) => hasDrafts() && e.preventDefault()}
+/>
 
 <a class="skip" href="#main">Przejdź do treści</a>
 

@@ -11,6 +11,42 @@ import type { Channel } from '$lib/api/recipients';
 
 export { dateTimeText, pageParam } from '$lib/format/text';
 
+export type ListParams = {
+	view: View;
+	state?: StateParam;
+	unread: boolean;
+	q: string;
+	page: number;
+	pageSize: number;
+};
+
+/** What the address of the list asks the backend for. */
+export function listFilter(p: ListParams): ConversationFilter {
+	return {
+		owner: views[p.view],
+		state: p.state ? states[p.state] : undefined,
+		unread: p.unread,
+		q: p.q || undefined,
+		limit: p.pageSize,
+		offset: (p.page - 1) * p.pageSize
+	};
+}
+
+/**
+ * The refreshed list, with the open conversation left where it was. Among the
+ * unread ones it would vanish the moment it is opened, and "next" with it.
+ */
+export function keepOpen(
+	before: ConversationSummary[],
+	after: ConversationSummary[],
+	openId: string | null
+): ConversationSummary[] {
+	const at = before.findIndex((c) => c.id === openId);
+	const open = before[at];
+	if (!open || after.some((c) => c.id === openId)) return after;
+	return after.toSpliced(Math.min(at, after.length), 0, { ...open, unread: false });
+}
+
 /** ?widok= values, administrators only; everyone else sees their own threads. */
 export const views = {
 	moje: 'me',
