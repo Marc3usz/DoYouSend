@@ -544,3 +544,31 @@ func TestRefusedStaffReplyProcessedAgain(t *testing.T) {
 		t.Errorf("once more: %+v, %v; want a duplicate", res, err)
 	}
 }
+
+// A simulated answer must come back to the conversation it was made for, also
+// when the school has no 2WAY number and SMS go out under a sender name.
+func TestSimulationAddressesSMS(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	b := w.campaign(t, w.teacher)
+	stored, _ := w.camp.Batch(ctx, b.ID)
+	conv := stored.Plan.Recipients[0].ConversationID
+	for _, tc := range []struct{ sentFrom, defaultFrom, wantTo string }{
+		{twoWay, "SZKOLA", twoWay},
+		{"SZKOLA", "SZKOLA", ""},
+		{"SZKOLA", twoWay, ""},
+	} {
+		if _, err := w.pool.Exec(ctx, `UPDATE deliveries SET from_address = $1 WHERE channel = 'sms'`, tc.sentFrom); err != nil {
+			t.Fatal(err)
+		}
+		from, to, err := w.conv.SimulationAddresses(ctx, conv, providers.ChannelSMS, conversations.SendDefaults{SMSFrom: tc.defaultFrom})
+		if err != nil || from != w.parent.Phone || to != tc.wantTo {
+			t.Errorf("%+v: from %q to %q, %v", tc, from, to, err)
+			continue
+		}
+		res, err := w.conv.Receive(ctx, conversations.Inbound{Channel: providers.ChannelSMS, From: from, To: to, Body: "Będę"}, w.policy())
+		if err != nil || res.ConversationID != conv {
+			t.Errorf("%+v: answer went to %q, %v; want %q", tc, res.ConversationID, err, conv)
+		}
+	}
+}

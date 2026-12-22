@@ -587,11 +587,13 @@ func (s *PGStore) SimulationAddresses(ctx context.Context, convID string, ch pro
 	if !isUUID(convID) {
 		return "", "", ErrNotFound
 	}
-	var email, phone, token *string
+	var email, phone, token, sentFrom *string
 	err = s.pool.QueryRow(ctx, `
 		SELECT r.email, r.phone, (SELECT t.token FROM reply_tokens t WHERE t.conversation_id = c.id
-		                          ORDER BY t.created_at DESC LIMIT 1)
-		FROM conversations c JOIN recipients r ON r.id = c.recipient_id WHERE c.id = $1`, convID).Scan(&email, &phone, &token)
+		                          ORDER BY t.created_at DESC LIMIT 1),
+		       (SELECT d.from_address FROM deliveries d JOIN messages m ON m.id = d.message_id
+		        WHERE m.conversation_id = c.id AND d.channel = 'sms' ORDER BY d.queued_at DESC LIMIT 1)
+		FROM conversations c JOIN recipients r ON r.id = c.recipient_id WHERE c.id = $1`, convID).Scan(&email, &phone, &token, &sentFrom)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
@@ -605,7 +607,16 @@ func (s *PGStore) SimulationAddresses(ctx context.Context, convID string, ch pro
 		}
 		return *email, to, nil
 	case ch == providers.ChannelSMS && phone != nil:
-		return *phone, d.SMSFrom, nil
+		// The answer comes to the number the last SMS went from. A sender name is
+		// not a number: without a 2WAY number the answer names none.
+		to = d.SMSFrom
+		if sentFrom != nil {
+			to = *sentFrom
+		}
+		if !strings.HasPrefix(to, "+") {
+			to = ""
+		}
+		return *phone, to, nil
 	}
 	return "", "", ErrNoChannel
 }
