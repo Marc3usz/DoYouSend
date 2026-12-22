@@ -551,8 +551,11 @@
 		color: var(--color-text-muted);
 		margin-bottom: var(--space-2);
 	}
-	.bubble header span {
-		flex: 1 1 8rem;
+	/* Keeps the icon and a long subject on one line. */
+	@media (max-width: 40rem) {
+		.bubble header span {
+			flex: 1 1 8rem;
+		}
 	}
 	.bubble header time {
 		margin-left: auto;
