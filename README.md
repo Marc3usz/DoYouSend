@@ -192,6 +192,7 @@ The documents below are in Polish.
 | [`docs/wdrozenie.md`](docs/wdrozenie.md) | running it on a server: HTTPS, backups, updates |
 | [`docs/integracje.md`](docs/integracje.md) | e-mail (Mailpit/SendGrid), SMS (Fake/SMSPlanet), webhooks, answers and reply routing, panel settings, Notion import |
 | [`docs/api/openapi.yaml`](docs/api/openapi.yaml) | backend ↔ frontend API contract |
+| [`docs/roadmapa-skrzynka.md`](docs/roadmapa-skrzynka.md) | roadmap: making the inbox easy to switch to from Gmail |
 | [`docs/adr/`](docs/adr/) | archive of past architecture decision records (no new ADRs are written) |
 | [`CLAUDE.md`](CLAUDE.md) | instructions for Claude Code |
 
