@@ -24,6 +24,16 @@
 		>
 			<Icon name={icons[t.tone]} size={18} />
 			<span class="text">{t.text}</span>
+			{#if t.action}
+				<button
+					type="button"
+					class="small"
+					onclick={() => {
+						toasts.dismiss(t.id);
+						t.action?.run();
+					}}>{t.action.label}</button
+				>
+			{/if}
 			<button
 				type="button"
 				class="ghost small icon-only"

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfirmQueue, phraseMatches, ToastQueue, toastDuration } from './feedback.svelte';
+import {
+	actionToastDuration,
+	ConfirmQueue,
+	phraseMatches,
+	ToastQueue,
+	toastDuration
+} from './feedback.svelte';
 
 describe('ConfirmQueue', () => {
 	it('resolves with the answer', async () => {
@@ -36,6 +42,15 @@ describe('ToastQueue', () => {
 		q.show('Zapisano');
 		expect(q.items).toHaveLength(1);
 		vi.advanceTimersByTime(toastDuration.success);
+		expect(q.items).toHaveLength(0);
+	});
+
+	it('leaves time to press the button of a toast that has one', () => {
+		const q = new ToastQueue();
+		q.show('W archiwum', 'success', { label: 'Cofnij', run: () => {} });
+		vi.advanceTimersByTime(toastDuration.success);
+		expect(q.items).toHaveLength(1);
+		vi.advanceTimersByTime(actionToastDuration);
 		expect(q.items).toHaveLength(0);
 	});
 
