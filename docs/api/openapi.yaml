@@ -952,7 +952,7 @@ paths:
         wszystkie dzialajace kanaly (e-mail i SMS). Kanal, z ktorego odbiorca sie wypisal -> 422 opted_out; brak dzialajacego
         kanalu -> 422 no_channel. Odpowiedz SMS dluzsza niz limit czesci (sms_max_parts, przy
         SMSPlanet najwyzej 6) -> 422 too_long; nic nie jest skracane. Idempotency-Key jak w POST /batches: powtorzenie z ta sama
-        trescia zwraca istniejaca wiadomosc (200).
+        trescia zwraca istniejaca wiadomosc (200), a z inna trescia lub innym kanalem to 409 idempotency_conflict.
       parameters:
         - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
         - in: header
