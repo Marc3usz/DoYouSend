@@ -30,16 +30,17 @@ type PGStore struct{ pool *pgxpool.Pool }
 // NewPGStore returns a store on pool.
 func NewPGStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool} }
 
-// Clear removes contents older than age and returns how many messages and
+// Clear removes contents stored longer than age ago (by our clock, not by the date
+// the sender's mail program wrote) and returns how many messages and
 // events it cleared. A message still waiting to be sent is left for later.
 func (s *PGStore) Clear(ctx context.Context, age time.Duration) (messages, events int64, err error) {
 	messages, err = s.batches(ctx, `
 		UPDATE messages SET body = NULL, body_stripped = NULL, subject = NULL, attachments = NULL, redacted_at = now()
 		WHERE id IN (
 			SELECT m.id FROM messages m
-			WHERE m.redacted_at IS NULL AND m.kind <> 'campaign' AND m.created_at < now() - $1::interval
+			WHERE m.redacted_at IS NULL AND m.kind <> 'campaign' AND m.stored_at < now() - $1::interval
 			  AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.status IN ('queued', 'sending'))
-			ORDER BY m.created_at LIMIT $2 FOR UPDATE SKIP LOCKED)`, age)
+			ORDER BY m.stored_at LIMIT $2 FOR UPDATE SKIP LOCKED)`, age)
 	if err != nil {
 		return messages, 0, fmt.Errorf("clear old messages: %w", err)
 	}

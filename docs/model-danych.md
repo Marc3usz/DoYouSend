@@ -94,6 +94,8 @@ a odpowiedzi trafiają jednoznacznie do nich.
 - `attachments`: tylko metadane załączników odpowiedzi; treść jest odrzucana.
 - `redacted_at`: retencja wyczyściła treść (`body`, `body_stripped`, `subject`, `attachments`).
   Nie dotyczy `kind = campaign`.
+- `stored_at` (migracja 0005): kiedy wiadomość trafiła do bazy. Retencja liczy od tej chwili, a nie
+  od `created_at`, które dla odpowiedzi e-mail pochodzi z zegara nadawcy.
 - `provider_event_id` (migracja 0003): zdarzenie operatora, z którego powstała odpowiedź
   odbiorcy albo odpowiedź pracownika ze skrzynki. Unikalne, więc ponowne przetworzenie tego
   samego zdarzenia niczego nie dubluje.
