@@ -44,6 +44,7 @@ export const errorCodes = [
 	'conflict',
 	'no_channel',
 	'opted_out',
+	'too_long',
 	'internal'
 ] as const;
 
