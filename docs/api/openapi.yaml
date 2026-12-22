@@ -931,6 +931,16 @@ paths:
       responses:
         "204": { description: OK }
         "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [conversations]
+      summary: Oznacza ostatnia odpowiedz jako nieprzeczytana przez zalogowanego uzytkownika
+      description: Inni uzytkownicy widza swoj wlasny stan. Gdy nikt jeszcze nie odpowiedzial -> 409 conflict.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: OK }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
 
   /conversations/{id}/messages:
     post:
@@ -2278,7 +2288,7 @@ components:
             - sender_missing          # POST /users/{id}/sender/resend: operator jej nie zna (409)
             - sender_rejected         # POST /users/{id}/sender: operator odrzucil; message = jego tekst, mozna pokazac (422)
             - no_failed_deliveries # POST /batches/{id}/retry: wsad nie ma nieudanych dostaw do ponowienia (409)
-            - conflict             # PATCH /conversations/{id}: odbiorca ma juz watek z tym wlascicielem (409)
+            - conflict             # PATCH /conversations/{id}: odbiorca ma juz watek z tym wlascicielem; DELETE .../read: brak odpowiedzi (409)
             - no_channel           # POST /conversations/{id}/messages: odbiorca nie ma zadnego dzialajacego kanalu (422)
             - opted_out            # POST /conversations/{id}/messages: odbiorca wypisal sie z wybranego kanalu (422)
             - too_long             # POST /conversations/{id}/messages: za duzo czesci SMS (422)

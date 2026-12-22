@@ -199,6 +199,23 @@ func (s *PGStore) MarkRead(ctx context.Context, userID, convID string) error {
 	return nil
 }
 
+// MarkUnread puts the latest answer back among the unread ones for userID. It
+// reports false when nobody has answered in the conversation yet.
+func (s *PGStore) MarkUnread(ctx context.Context, userID, convID string) (bool, error) {
+	if !isUUID(convID) {
+		return false, ErrNotFound
+	}
+	tag, err := s.pool.Exec(ctx, `
+		INSERT INTO conversation_reads (user_id, conversation_id, last_read_at)
+		SELECT $1, id, last_inbound_at - interval '1 microsecond' FROM conversations
+		WHERE id = $2 AND last_inbound_at IS NOT NULL
+		ON CONFLICT (user_id, conversation_id) DO UPDATE SET last_read_at = excluded.last_read_at`, userID, convID)
+	if err != nil {
+		return false, fmt.Errorf("mark unread: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // UnreadCount counts conversations with an unread answer: the user's own and,
 // for administrators, the unassigned ones.
 func (s *PGStore) UnreadCount(ctx context.Context, userID string, admin bool) (int, error) {

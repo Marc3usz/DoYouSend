@@ -74,6 +74,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/conversations/{id}", h.get)
 	mux.HandleFunc("PATCH /api/conversations/{id}", h.update)
 	mux.HandleFunc("POST /api/conversations/{id}/read", h.read)
+	mux.HandleFunc("DELETE /api/conversations/{id}/read", h.markUnread)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", h.reply)
 	mux.HandleFunc("PATCH /api/recipients/{id}/opt-out", h.optOut)
 }
@@ -219,6 +220,26 @@ func (h *Handler) read(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.store.MarkRead(r.Context(), c.ID, r.PathValue("id")); err != nil {
 		h.internal(w, "mark read", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) markUnread(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	if _, ok := h.visible(w, r, c); !ok {
+		return
+	}
+	changed, err := h.store.MarkUnread(r.Context(), c.ID, r.PathValue("id"))
+	if err != nil {
+		h.internal(w, "mark unread", err)
+		return
+	}
+	if !changed {
+		httpx.Error(w, http.StatusConflict, httpx.ErrorBody{Code: "conflict", Message: "nobody has answered in this conversation yet"})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

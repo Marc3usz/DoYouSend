@@ -477,3 +477,40 @@ func TestReplyOverTheSMSPartLimitIsRefused(t *testing.T) {
 		t.Errorf("within the limit: %v", err)
 	}
 }
+
+func TestMarkUnread(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	b := w.campaign(t, w.teacher)
+	stored, _ := w.camp.Batch(ctx, b.ID)
+	conv := stored.Plan.Recipients[0].ConversationID
+	if ok, err := w.conv.MarkUnread(ctx, w.teacher, conv); err != nil || ok {
+		t.Errorf("before any answer: %v, %v; want nothing to mark", ok, err)
+	}
+	if _, err := w.conv.Receive(ctx, conversations.Inbound{Channel: providers.ChannelSMS, From: w.parent.Phone, To: twoWay, Body: "Będę"}, w.policy()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.conv.MarkRead(ctx, w.teacher, conv); err != nil {
+		t.Fatal(err)
+	}
+	unread := func(user string) bool {
+		t.Helper()
+		s, err := w.conv.Summary(ctx, conv, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Unread
+	}
+	if err := w.conv.MarkRead(ctx, w.admin, conv); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := w.conv.MarkUnread(ctx, w.teacher, conv); err != nil || !ok {
+		t.Fatalf("MarkUnread() = %v, %v", ok, err)
+	}
+	if !unread(w.teacher) || unread(w.admin) {
+		t.Errorf("unread for the teacher = %v, for the admin = %v; want only the teacher's", unread(w.teacher), unread(w.admin))
+	}
+	if n, _ := w.conv.UnreadCount(ctx, w.teacher, false); n != 1 {
+		t.Errorf("unread count = %d, want 1", n)
+	}
+}
