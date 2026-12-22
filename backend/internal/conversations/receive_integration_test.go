@@ -383,7 +383,7 @@ func TestRefusedStaffReplyIsReportedToItsAuthor(t *testing.T) {
 		{"opted out", `UPDATE recipients SET sms_opted_out_at = now(), email_opted_out_at = now()`, "Dziękuję", "zrezygnowała", 0, conversations.ErrOptedOut},
 		{"recipient deleted", `DELETE FROM recipients`, "Dziękuję", "nie ma już w bazie", 0, conversations.ErrNoChannel},
 		{"too long", `UPDATE recipients SET email = NULL`, strings.Repeat("a", 400), "za długa", 2, conversations.ErrTooLong},
-		{"only a quote", ``, "", "pusta", 0, conversations.ErrEmptyBody},
+		{"only a quote", ``, "", "nowego tekstu", 0, conversations.ErrEmptyBody},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -512,5 +512,35 @@ func TestMarkUnread(t *testing.T) {
 	}
 	if n, _ := w.conv.UnreadCount(ctx, w.teacher, false); n != 1 {
 		t.Errorf("unread count = %d, want 1", n)
+	}
+}
+
+func TestRefusedStaffReplyProcessedAgain(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	b := w.campaign(t, w.teacher)
+	stored, _ := w.camp.Batch(ctx, b.ID)
+	in := w.staffMail(t, stored.Plan.Recipients[0].ConversationID, "Dziękuję")
+	in.EventID = w.event(t, "inbound_email")
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := w.pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE recipients SET sms_opted_out_at = now(), email_opted_out_at = now()`)
+	for i, want := range []int{1, 0} {
+		if res, err := w.conv.Receive(ctx, in, w.policy()); !errors.Is(err, conversations.ErrOptedOut) || res.Notified != want {
+			t.Fatalf("round %d: %+v, %v; want %d notices", i+1, res, err, want)
+		}
+	}
+	// The reason is gone and an administrator reprocesses the event: it goes out.
+	exec(`UPDATE recipients SET sms_opted_out_at = NULL, email_opted_out_at = NULL`)
+	res, err := w.conv.Receive(ctx, in, w.policy())
+	if err != nil || !res.StaffReply || res.Duplicate {
+		t.Fatalf("after the fix: %+v, %v; want the reply passed on", res, err)
+	}
+	if res, err := w.conv.Receive(ctx, in, w.policy()); err != nil || !res.Duplicate {
+		t.Errorf("once more: %+v, %v; want a duplicate", res, err)
 	}
 }

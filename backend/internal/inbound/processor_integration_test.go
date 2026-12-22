@@ -336,3 +336,35 @@ func TestSimulatedAnswerOutsideDryRunIsDead(t *testing.T) {
 		t.Errorf("answers stored = %d, want none", n)
 	}
 }
+
+// A teacher sends the copy back without a word of their own: the recipient must
+// not get the quoted copy with its internal link.
+func TestStaffReplyThatIsAllQuoteIsNotPassedOn(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	var tok string
+	if err := e.pool.QueryRow(ctx, `SELECT token FROM reply_tokens WHERE conversation_id = $1`, e.conv).Scan(&tok); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField("email", "From: Anna <nauczyciel@szkola.example.test>\r\nTo: r+"+tok+"@"+replyDomain+"\r\nSubject: Re: kopia\r\n"+
+		"Message-ID: <q1@szkola.example.test>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"+
+		"> Jan Kowalski odpowiada (SMS):\r\n> Dziękuję\r\n> https://szkola.example.test/skrzynka/1\r\n")
+	_ = w.WriteField("dkim", "{@szkola.example.test : pass}")
+	_ = w.Close()
+	if got := e.post(t, "/providers/email/sendgrid/inbound/"+emailToken, w.FormDataContentType(), buf.Bytes(), nil); got != http.StatusOK {
+		t.Fatalf("status %d", got)
+	}
+	e.drain(t)
+	if state, reason := e.state(t, inbound.KindInboundEmail); state != "dead" || !strings.Contains(reason, "empty") {
+		t.Errorf("event = %s %q, want dead because of an empty reply", state, reason)
+	}
+	var replies, notices int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE kind = 'reply'), count(*) FILTER (WHERE kind = 'notice') FROM messages`).Scan(&replies, &notices); err != nil {
+		t.Fatal(err)
+	}
+	if replies != 0 || notices != 1 || e.sent != 1 {
+		t.Errorf("replies = %d, notices = %d, outbox woken %d times; want 0, 1, 1", replies, notices, e.sent)
+	}
+}

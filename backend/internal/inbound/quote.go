@@ -21,8 +21,9 @@ var quoteMarkers = []*regexp.Regexp{
 var signatureMarker = regexp.MustCompile(`^--\s?$`)
 
 // StripQuote returns the new text of a reply: everything before the quoted
-// original, the signature separator or a block of "> " lines. The full text is
-// always stored as well; this only makes threads readable.
+// original, the signature separator or a block of "> " lines. It is empty when
+// nothing was written above the quote. The full text is always stored as well,
+// and threads show it then.
 func StripQuote(text string) string {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	cut := len(lines)
@@ -44,12 +45,7 @@ func StripQuote(text string) string {
 			break
 		}
 	}
-	out := strings.TrimSpace(strings.Join(lines[:cut], "\n"))
-	if out == "" {
-		// A reply that is all quote (or starts with one): keep everything.
-		return strings.TrimSpace(text)
-	}
-	return out
+	return strings.TrimSpace(strings.Join(lines[:cut], "\n"))
 }
 
 func matchesMarker(line string) bool {

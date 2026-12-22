@@ -522,6 +522,8 @@ function fieldText(key: string): string {
 			return 'Podaj liczbę całkowitą od 0 do 1000.';
 		case 'sms_optout_keywords':
 			return 'Podaj co najmniej jedno słowo, np. STOP, REZYGNUJE.';
+		case 'sms_optout_confirmation':
+			return 'Skróć tekst: potwierdzenie może mieć najwyżej 2 części SMS.';
 		case 'message_retention_days':
 			return 'Podaj 0 (nigdy) albo liczbę dni od 30 do 1000.';
 		case 'notion_database_id':

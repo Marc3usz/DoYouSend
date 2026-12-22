@@ -91,7 +91,8 @@ func TestStripQuote(t *testing.T) {
 		{"signature", "Będę.\n-- \nJan Kowalski", "Będę."},
 		{"quoted lines", "Odpowiedź\n> stara treść\n> dalej", "Odpowiedź"},
 		{"inline quote kept", "> pytanie?\nodpowiedź\nwięcej odpowiedzi\njeszcze", "> pytanie?\nodpowiedź\nwięcej odpowiedzi\njeszcze"},
-		{"only quote", "> wszystko cytat", "> wszystko cytat"},
+		{"only quote", "> wszystko cytat", ""},
+		{"answer below the quote", "W dniu pon. Szkoła napisał(a):\n> Treść\n\nTak.", ""},
 		{"mobile", "Ok\n\nWysłano z mojego iPhone'a", "Ok"},
 	}
 	for _, tt := range tests {

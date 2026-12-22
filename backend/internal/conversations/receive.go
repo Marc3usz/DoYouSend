@@ -33,10 +33,12 @@ func (s *PGStore) Receive(ctx context.Context, in Inbound, p ReceivePolicy) (Rec
 		var refused *staffReplyError
 		if errors.As(err, &refused) {
 			// The staff member believes the reply went out; tell them it did not.
-			if nerr := s.notifyRefused(ctx, refused, p); nerr != nil {
-				return ReceiveResult{}, fmt.Errorf("receive %s: %w", in.Channel, errors.Join(err, nerr))
+			n, nerr := s.notifyRefused(ctx, refused, in.EventID, p)
+			if nerr != nil {
+				// Without the reason in the chain: the event is retried, not given up.
+				return ReceiveResult{}, fmt.Errorf("receive %s: tell the author about a refused reply: %w", in.Channel, nerr)
 			}
-			return ReceiveResult{ConversationID: refused.convID, StaffReply: true, Notified: 1}, fmt.Errorf("receive %s: %w", in.Channel, err)
+			return ReceiveResult{ConversationID: refused.convID, StaffReply: true, Notified: n}, fmt.Errorf("receive %s: %w", in.Channel, err)
 		}
 		return ReceiveResult{}, fmt.Errorf("receive %s: %w", in.Channel, err)
 	}
@@ -54,8 +56,9 @@ func (e *staffReplyError) Error() string { return "staff reply: " + e.reason.Err
 func (e *staffReplyError) Unwrap() error { return e.reason }
 
 // notifyRefused e-mails the author of a refused reply why it was not sent. The
-// text of the reply is not repeated.
-func (s *PGStore) notifyRefused(ctx context.Context, e *staffReplyError, p ReceivePolicy) error {
+// text of the reply is not repeated. The same event processed again sends no
+// second notice; it returns how many were queued.
+func (s *PGStore) notifyRefused(ctx context.Context, e *staffReplyError, eventID int64, p ReceivePolicy) (int, error) {
 	reason := "nie udało się jej przekazać"
 	switch {
 	case errors.Is(e.reason, ErrOptedOut):
@@ -65,9 +68,16 @@ func (s *PGStore) notifyRefused(ctx context.Context, e *staffReplyError, p Recei
 	case errors.Is(e.reason, ErrTooLong):
 		reason = "jest za długa na SMS, a treści nigdy nie skracamy"
 	case errors.Is(e.reason, ErrEmptyBody):
-		reason = "była pusta (sam cytat albo załącznik)"
+		reason = "nie ma w niej nowego tekstu nad cytatem"
 	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	n := 0
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if eventID != 0 {
+			var told bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE provider_event_id = $1)`, eventID).Scan(&told); err != nil || told {
+				return err
+			}
+		}
 		var to string
 		if err := tx.QueryRow(ctx, `SELECT email FROM users WHERE id = $1`, e.staff).Scan(&to); err != nil {
 			return fmt.Errorf("read staff address: %w", err)
@@ -76,9 +86,11 @@ func (s *PGStore) notifyRefused(ctx context.Context, e *staffReplyError, p Recei
 		if link := threadLink(p.AppURL, e.convID); link != "" {
 			body += "Otwórz wątek i odpowiedz z aplikacji: " + link + "\n"
 		}
-		_, err := queueStaffMail(ctx, tx, e.convID, "notice", "Odpowiedź niewysłana: "+e.name, body, to, p)
+		var err error
+		n, err = queueStaffMail(ctx, tx, e.convID, "notice", "Odpowiedź niewysłana: "+e.name, body, to, eventID, p)
 		return err
 	})
+	return n, err
 }
 
 func threadLink(appURL, convID string) string {
@@ -96,11 +108,19 @@ func receive(ctx context.Context, tx pgx.Tx, in Inbound, p ReceivePolicy) (Recei
 		var kind string
 		err := tx.QueryRow(ctx, `SELECT id::text, conversation_id::text, kind FROM messages WHERE provider_event_id = $1`,
 			in.EventID).Scan(&res.MessageID, &res.ConversationID, &kind)
-		if err == nil {
+		if err == nil && kind == "notice" {
+			// Refused before, and its author was told. An administrator tries again
+			// after fixing the reason: the reply takes the event over (rolled back
+			// when it is refused again, so no second notice goes out).
+			_, err = tx.Exec(ctx, `UPDATE messages SET provider_event_id = NULL WHERE provider_event_id = $1`, in.EventID)
+			res = ReceiveResult{}
+			if err != nil {
+				return res, err
+			}
+		} else if err == nil {
 			res.Duplicate, res.StaffReply = true, kind == "reply"
 			return res, nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return res, err
 		}
 	}
@@ -546,7 +566,7 @@ func notifyOwner(ctx context.Context, tx pgx.Tx, convID string, in Inbound, c co
 		}
 	}
 
-	return queueStaffMail(ctx, tx, convID, kind, mailSubject, body, ownerEmail, p)
+	return queueStaffMail(ctx, tx, convID, kind, mailSubject, body, ownerEmail, 0, p)
 }
 
 func nameOf(c contact) string {
@@ -558,12 +578,12 @@ func nameOf(c contact) string {
 
 // queueStaffMail stores and queues an e-mail to a staff mailbox: a copy of an
 // answer (kind forward, answered through the conversation token) or a notice.
-func queueStaffMail(ctx context.Context, tx pgx.Tx, convID, kind, subject, body, to string, p ReceivePolicy) (int, error) {
+func queueStaffMail(ctx context.Context, tx pgx.Tx, convID, kind, subject, body, to string, eventID int64, p ReceivePolicy) (int, error) {
 	var msgID string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO messages (conversation_id, direction, kind, subject, body, email_snapshot)
-		VALUES ($1, 'out', $2, $3, $4, $5) RETURNING id::text`,
-		convID, kind, subject, body, to).Scan(&msgID); err != nil {
+		INSERT INTO messages (conversation_id, direction, kind, subject, body, email_snapshot, provider_event_id)
+		VALUES ($1, 'out', $2, $3, $4, $5, $6) RETURNING id::text`,
+		convID, kind, subject, body, to, eventRef(eventID)).Scan(&msgID); err != nil {
 		return 0, fmt.Errorf("insert %s: %w", kind, err)
 	}
 	from := p.Defaults.EmailFrom

@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/Marc3usz/DoYouSend/backend/internal/integrations/notion"
+	"github.com/Marc3usz/DoYouSend/backend/internal/messaging"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers/sms/smsplanet"
 	"github.com/Marc3usz/DoYouSend/backend/internal/retention"
 )
@@ -180,7 +181,7 @@ var defs = []Def{
 		Options: []string{"last_sender", "admin_queue"}},
 	{Key: KeySMSOptOutKeywords, Env: "SMS_OPTOUT_KEYWORDS", Group: GroupReplies, Kind: KindText, Default: "STOP,REZYGNUJE", Normalize: keywordList},
 	// SMS sent once to somebody who opted out with a keyword. Empty: none.
-	{Key: KeySMSOptOutConfirmation, Env: "SMS_OPTOUT_CONFIRMATION", Group: GroupReplies, Kind: KindText},
+	{Key: KeySMSOptOutConfirmation, Env: "SMS_OPTOUT_CONFIRMATION", Group: GroupReplies, Kind: KindText, Normalize: shortSMS},
 	// After how many days the text of answers and replies is removed. 0: never.
 	{Key: KeyMessageRetentionDays, Env: "MESSAGE_RETENTION_DAYS", Group: GroupReplies, Kind: KindInt, Default: "0", Normalize: retentionDays},
 	{Key: KeyAdminReassignOnReply, Env: "ADMIN_REASSIGN_ON_REPLY", Group: GroupReplies, Kind: KindBool, Default: "false"},
@@ -244,6 +245,15 @@ func domainName(v string) (string, error) {
 func positive(v string) (string, error) {
 	if n, err := strconv.Atoi(v); err != nil || n < 1 {
 		return "", errors.New("must be at least 1")
+	}
+	return v, nil
+}
+
+// shortSMS refuses a text over two SMS parts: a longer one is an oversight, and
+// past the gateway's limit it would never go out, with nobody to notice.
+func shortSMS(v string) (string, error) {
+	if messaging.MeasureSMS(v).Parts > 2 {
+		return "", errors.New("must fit in 2 SMS parts")
 	}
 	return v, nil
 }
