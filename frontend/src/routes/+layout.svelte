@@ -42,15 +42,14 @@
 
 	// Unread answers: from the page load, then checked every minute while the
 	// tab is visible, so a new answer shows without a reload.
-	let polled = $state<number | null>(null);
-	const unread = $derived(polled ?? data.unread ?? 0);
-	afterNavigate(() => (polled = null));
+	// invalidate('app:unread') brings fresh data, which replaces the polled number.
+	let unread = $derived(data.unread ?? 0);
 	$effect(() => {
 		if (!data.user) return;
 		const timer = setInterval(async () => {
 			if (document.visibilityState !== 'visible') return;
 			try {
-				polled = await unreadCount();
+				unread = await unreadCount();
 			} catch {
 				// Keep the last number; the next tick tries again.
 			}

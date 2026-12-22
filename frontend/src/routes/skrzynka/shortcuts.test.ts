@@ -20,6 +20,7 @@ describe('commandFor', () => {
 		['r', 'reply'],
 		['u', 'back'],
 		['c', 'compose'],
+		['z', 'undo'],
 		['/', 'search'],
 		['?', 'help']
 	])('%s is %s', (key, want) => {

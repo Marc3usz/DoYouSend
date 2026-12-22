@@ -8,15 +8,24 @@ export type ReplyDraft = { body: string; key: string };
 
 const drafts = new Map<string, ReplyDraft>();
 
-export function draftOf(conversationId: string): ReplyDraft {
-	return drafts.get(conversationId) ?? { body: '', key: newIdempotencyKey() };
+/** `id` names the user and the conversation, so nobody finds another's draft. */
+export function draftOf(id: string): ReplyDraft {
+	return drafts.get(id) ?? { body: '', key: newIdempotencyKey() };
 }
 
-export function keepDraft(conversationId: string, draft: ReplyDraft): void {
-	if (draft.body === '') drafts.delete(conversationId);
-	else drafts.set(conversationId, draft);
+export function keepDraft(id: string, draft: ReplyDraft): void {
+	if (draft.body === '') drafts.delete(id);
+	else drafts.set(id, draft);
+	if (typeof window === 'undefined') return;
+	// Closing the tab would lose them, whichever page is open by then.
+	if (drafts.size > 0) window.addEventListener('beforeunload', warn);
+	else window.removeEventListener('beforeunload', warn);
 }
 
 export function hasDrafts(): boolean {
 	return drafts.size > 0;
+}
+
+function warn(e: BeforeUnloadEvent): void {
+	e.preventDefault();
 }

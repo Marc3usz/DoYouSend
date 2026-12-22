@@ -2,7 +2,7 @@
 // is typing and no modifier is held, so browser and screen-reader commands work.
 
 export type InboxCommand =
-	'down' | 'up' | 'archive' | 'reply' | 'unread' | 'search' | 'compose' | 'help' | 'back';
+	'down' | 'up' | 'archive' | 'reply' | 'unread' | 'undo' | 'search' | 'compose' | 'help' | 'back';
 
 export const shortcutHelp: { keys: string[]; text: string }[] = [
 	{ keys: ['j'], text: 'następna rozmowa' },
@@ -11,9 +11,11 @@ export const shortcutHelp: { keys: string[]; text: string }[] = [
 	{ keys: ['r'], text: 'odpowiedz' },
 	{ keys: ['e'], text: 'do archiwum' },
 	{ keys: ['Shift', 'u'], text: 'oznacz jako nieprzeczytaną' },
+	{ keys: ['z'], text: 'cofnij ostatnią zmianę' },
 	{ keys: ['u'], text: 'wróć do listy' },
 	{ keys: ['/'], text: 'szukaj' },
 	{ keys: ['c'], text: 'nowa wiadomość' },
+	{ keys: ['Ctrl', 'Enter'], text: 'wyślij odpowiedź' },
 	{ keys: ['Esc'], text: 'wyjdź z pola' },
 	{ keys: ['?'], text: 'ta ściąga' }
 ];
@@ -39,6 +41,8 @@ export function commandFor(e: Key): InboxCommand | null {
 			return 'reply';
 		case 'u':
 			return 'back';
+		case 'z':
+			return 'undo';
 		case 'c':
 			return 'compose';
 		default:

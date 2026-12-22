@@ -6,7 +6,8 @@ import type { PageServerLoad } from './$types';
 
 export type StaffMember = { id: string; fullName: string };
 
-export const load: PageServerLoad = async ({ params, fetch, locals }) => {
+export const load: PageServerLoad = async ({ params, fetch, locals, depends }) => {
+	depends('app:thread');
 	const isAdmin = locals.user?.role === 'admin';
 	let thread;
 	try {
