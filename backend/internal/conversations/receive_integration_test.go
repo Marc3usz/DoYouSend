@@ -598,3 +598,39 @@ func TestReplyBodyIsNotReformatted(t *testing.T) {
 		t.Errorf("blank reply: %v, want ErrEmptyBody", err)
 	}
 }
+
+// Repeating a reply by another channel must not pretend it went that way.
+func TestReplyKeyCoversTheChannel(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	b := w.campaign(t, w.teacher)
+	stored, _ := w.camp.Batch(ctx, b.ID)
+	in := conversations.ReplyInput{
+		ConversationID: stored.Plan.Recipients[0].ConversationID, AuthorID: w.teacher, Body: "Dobrze.",
+		IdempotencyKey: "00000000-0000-4000-8000-0000000000aa", Defaults: w.policy().Defaults,
+		Channels: []providers.Channel{providers.ChannelSMS},
+	}
+	first, _, err := w.conv.Reply(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		channels []providers.Channel
+		wantErr  error
+	}{
+		{"same channel", []providers.Channel{providers.ChannelSMS}, nil},
+		{"any channel", nil, nil},
+		{"another channel", []providers.Channel{providers.ChannelEmail}, conversations.ErrIdempotencyConflict},
+		{"one more channel", []providers.Channel{providers.ChannelEmail, providers.ChannelSMS}, conversations.ErrIdempotencyConflict},
+	} {
+		in.Channels = tc.channels
+		msg, replayed, err := w.conv.Reply(ctx, in)
+		if !errors.Is(err, tc.wantErr) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.wantErr)
+		}
+		if tc.wantErr == nil && (!replayed || msg.ID != first.ID) {
+			t.Errorf("%s: replayed = %v, message %q; want %q again", tc.name, replayed, msg.ID, first.ID)
+		}
+	}
+}

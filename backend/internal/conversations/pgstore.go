@@ -355,10 +355,13 @@ func reply(ctx context.Context, tx pgx.Tx, in ReplyInput) (Message, bool, error)
 	}
 	if in.IdempotencyKey != "" {
 		var id, conv, prev string
-		err := tx.QueryRow(ctx, `SELECT id::text, conversation_id::text, coalesce(body, '') FROM messages
-			WHERE author_user_id = $1 AND idempotency_key = $2`, in.AuthorID, in.IdempotencyKey).Scan(&id, &conv, &prev)
+		var sent []string
+		err := tx.QueryRow(ctx, `SELECT m.id::text, m.conversation_id::text, coalesce(m.body, ''),
+				ARRAY(SELECT d.channel::text FROM deliveries d WHERE d.message_id = m.id)
+			FROM messages m WHERE m.author_user_id = $1 AND m.idempotency_key = $2`,
+			in.AuthorID, in.IdempotencyKey).Scan(&id, &conv, &prev, &sent)
 		switch {
-		case err == nil && conv == in.ConversationID && prev == body:
+		case err == nil && conv == in.ConversationID && prev == body && sameChannels(in.Channels, sent):
 			return Message{ID: id, Direction: "out", Kind: "reply", Body: prev}, true, nil
 		case err == nil:
 			return Message{}, false, ErrIdempotencyConflict
@@ -491,6 +494,20 @@ func reply(ctx context.Context, tx pgx.Tx, in ReplyInput) (Message, bool, error)
 		return Message{}, false, fmt.Errorf("mark read: %w", err)
 	}
 	return msg, false, nil
+}
+
+// sameChannels reports whether a repeated reply asks for the channels the first
+// one went by; none asked for means "pick one", which the first one did.
+func sameChannels(asked []providers.Channel, sent []string) bool {
+	if len(asked) == 0 {
+		return true
+	}
+	for _, ch := range asked {
+		if !slices.Contains(sent, string(ch)) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(sent, func(s string) bool { return !slices.Contains(asked, providers.Channel(s)) })
 }
 
 func replySubject(s string) string {
