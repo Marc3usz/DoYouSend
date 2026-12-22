@@ -146,6 +146,16 @@ func (p *Providers) SMSProfiler() sms.Profiler {
 	return nil
 }
 
+// SMSReporter returns the gateway to ask about missing delivery reports, or nil
+// when it cannot be asked. Under DRY_RUN nothing is asked.
+func (p *Providers) SMSReporter() providers.SMSReporter {
+	if p == nil || p.dryRun {
+		return nil
+	}
+	r, _ := p.SMS.(providers.SMSReporter)
+	return r
+}
+
 // EmailProfiler returns the account profile of the e-mail provider, or nil.
 // Under DRY_RUN only the local Mailpit answers.
 func (p *Providers) EmailProfiler() email.Profiler {

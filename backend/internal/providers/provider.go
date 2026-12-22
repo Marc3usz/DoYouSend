@@ -79,6 +79,10 @@ type Message struct {
 	// provider message ID.
 	DeliveryID string
 
+	// SendSeq numbers the sends of that row (1 for the first). It is passed on
+	// next to DeliveryID, so an event about an earlier try is recognised.
+	SendSeq int
+
 	// MessageID is the RFC 5322 Message-ID the e-mail goes out with, angle
 	// brackets included. Replies quote it in In-Reply-To, which ties them to
 	// the conversation even when the Reply-To token is lost.

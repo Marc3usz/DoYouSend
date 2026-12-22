@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -108,14 +109,14 @@ func (s *PGStore) Claim(ctx context.Context, channel providers.Channel, n int, l
 			)
 			UPDATE deliveries d
 			SET status = 'sending', locked_until = now() + $3::interval, locked_by = $4,
-			    attempts = d.attempts + 1, updated_at = now()
+			    attempts = d.attempts + 1, send_seq = d.send_seq + 1, updated_at = now()
 			FROM picked, messages m
 			WHERE d.id = picked.id AND m.id = d.message_id
 			RETURNING d.id, d.message_id, m.conversation_id, coalesce(m.campaign_id::text, ''),
 			          coalesce((SELECT c.recipient_id::text FROM conversations c WHERE c.id = m.conversation_id), ''),
 			          d.channel, d.provider, d.to_address, d.from_address, coalesce(d.reply_to, ''),
 			          coalesce(m.subject, ''), coalesce(m.body, ''), coalesce(d.rfc_message_id, ''),
-			          coalesce(m.in_reply_to, ''), d.attempts, d.send_solo, coalesce(d.parts, 1), d.dry_run`,
+			          coalesce(m.in_reply_to, ''), d.attempts, d.send_solo, coalesce(d.parts, 1), d.dry_run, d.send_seq`,
 			string(channel), n, lease.String(), worker)
 		if err != nil {
 			return err
@@ -125,7 +126,7 @@ func (s *PGStore) Claim(ctx context.Context, channel providers.Channel, n int, l
 			var ch string
 			err := r.Scan(&j.DeliveryID, &j.MessageID, &j.ConversationID, &j.CampaignID, &j.RecipientID,
 				&ch, &j.Provider, &j.To, &j.From, &j.ReplyTo, &j.Subject, &j.Body, &j.RFCMessageID,
-				&j.InReplyTo, &j.Attempts, &j.SendSolo, &j.Parts, &j.DryRun)
+				&j.InReplyTo, &j.Attempts, &j.SendSolo, &j.Parts, &j.DryRun, &j.SendSeq)
 			j.Channel = providers.Channel(ch)
 			return j, err
 		})
@@ -330,9 +331,10 @@ func (s *PGStore) ApplyStatus(ctx context.Context, ev providers.StatusEvent) (bo
 			id, campaign string
 			status       providers.DeliveryStatus
 			simulated    bool
+			seq          int
 		)
 		var row pgx.Row
-		const cols = `SELECT d.id, d.status, d.simulated, coalesce(m.campaign_id::text, '')
+		const cols = `SELECT d.id, d.status, d.simulated, coalesce(m.campaign_id::text, ''), d.send_seq
 			FROM deliveries d JOIN messages m ON m.id = d.message_id `
 		switch {
 		case ev.DeliveryID != "" && isUUID(ev.DeliveryID):
@@ -347,12 +349,23 @@ func (s *PGStore) ApplyStatus(ctx context.Context, ev providers.StatusEvent) (bo
 				ORDER BY d.updated_at DESC LIMIT 1 FOR UPDATE OF d`, ev.Provider, ev.ProviderMessageID)
 		}
 		var st string
-		if err := row.Scan(&id, &st, &simulated, &campaign); errors.Is(err, pgx.ErrNoRows) {
+		err := row.Scan(&id, &st, &simulated, &campaign, &seq)
+		if errors.Is(err, pgx.ErrNoRows) && ev.Channel == providers.ChannelSMS && ev.DeliveryID == "" {
+			if id, err = adoptSMS(ctx, tx, ev); err == nil && id != "" {
+				err = tx.QueryRow(ctx, cols+`WHERE d.id = $1`, id).Scan(&id, &st, &simulated, &campaign, &seq)
+			} else if err == nil {
+				return nil
+			}
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		} else if err != nil {
 			return err
 		}
 		matched = true
+		if ev.SendSeq > 0 && ev.SendSeq != seq {
+			return nil // about an earlier send; the row was sent again since
+		}
 		status = providers.DeliveryStatus(st)
 		if status == ev.Status || !status.CanMoveTo(ev.Status) || status == providers.StatusQueued {
 			return nil // repeated, stale or about a row that is being re-sent
@@ -386,6 +399,80 @@ func (s *PGStore) ApplyStatus(ctx context.Context, ev providers.StatusEvent) (bo
 		return false, fmt.Errorf("apply %s status: %w", ev.Provider, err)
 	}
 	return matched, nil
+}
+
+// adoptWindow is how far the send time in a report may be from ours. The
+// gateway sends a buffered SMS 10 to 30 seconds late.
+const adoptWindow = 30 * time.Minute
+
+// adoptSMS finds the SMS a report is about when we do not know its ID, by number,
+// sender and send time. Two kinds of rows have no final ID: a request the gateway
+// buffered (SMSPlanet answers with a temporary "B-..." ID and does not say which
+// one the report carries) and one whose answer never reached us (unknown). The
+// row takes over the reported ID. It returns "" unless exactly one row fits, and
+// while an SMS to the same number is being sent: the report may be about that
+// one, whose ID is not recorded yet. The report is then tried again later.
+func adoptSMS(ctx context.Context, tx pgx.Tx, ev providers.StatusEvent) (string, error) {
+	if ev.SentAt.IsZero() || strings.HasPrefix(ev.ProviderMessageID, "B-") {
+		return "", nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT d.id::text FROM deliveries d
+		WHERE d.channel = 'sms' AND d.provider = $1 AND d.to_address = $2 AND ($3 = '' OR d.from_address = $3)
+		  AND ((d.status = 'sent' AND d.provider_message_id LIKE 'B-%')
+		       OR (d.status = 'unknown' AND d.provider_message_id IS NULL))
+		  AND coalesce(d.sent_at, d.updated_at) BETWEEN $4::timestamptz - $5::interval AND $4::timestamptz + $5::interval
+		  AND NOT EXISTS (SELECT 1 FROM deliveries o WHERE o.channel = 'sms' AND o.to_address = $2
+		                  AND o.status = 'sending')
+		LIMIT 2 FOR UPDATE OF d`, ev.Provider, ev.To, ev.From, ev.SentAt, adoptWindow.String())
+	if err != nil {
+		return "", fmt.Errorf("find sms by number: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", fmt.Errorf("find sms by number: %w", err)
+	}
+	if len(ids) != 1 {
+		return "", nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE deliveries SET provider_message_id = $2, billed_parts = coalesce(billed_parts, parts) WHERE id = $1`, ids[0], ev.ProviderMessageID); err != nil {
+		return "", fmt.Errorf("record final sms id: %w", err)
+	}
+	return ids[0], nil
+}
+
+// Unreported implements Store.
+func (s *PGStore) Unreported(ctx context.Context, provider string, after, maxAge time.Duration, n int) ([]Unreported, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH waiting AS (
+			SELECT id::text AS id, provider_message_id, to_address, sent_at, report_checked_at
+			FROM deliveries
+			WHERE channel = 'sms' AND provider = $1 AND status = 'sent' AND NOT simulated
+			  AND provider_message_id IS NOT NULL
+			  AND sent_at BETWEEN now() - $3::interval AND now() - $2::interval
+		), picked AS (
+			SELECT provider_message_id FROM waiting GROUP BY provider_message_id
+			ORDER BY min(report_checked_at) NULLS FIRST, min(sent_at) LIMIT $4
+		)
+		SELECT w.id, w.provider_message_id, w.to_address FROM waiting w JOIN picked USING (provider_message_id)
+		ORDER BY w.sent_at, w.id`, provider, after.String(), maxAge.String(), n)
+	if err != nil {
+		return nil, fmt.Errorf("list unreported sms: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Unreported])
+	if err != nil {
+		return nil, fmt.Errorf("list unreported sms: %w", err)
+	}
+	return out, nil
+}
+
+// MarkChecked implements Store.
+func (s *PGStore) MarkChecked(ctx context.Context, ids []string) error {
+	if _, err := s.pool.Exec(ctx, `UPDATE deliveries SET report_checked_at = now() WHERE id = ANY($1::uuid[])`, ids); err != nil {
+		return fmt.Errorf("mark sms checked: %w", err)
+	}
+	return nil
 }
 
 // Pauses implements Store.

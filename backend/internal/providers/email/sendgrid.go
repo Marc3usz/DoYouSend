@@ -13,6 +13,7 @@ import (
 	"net/http"
 	netmail "net/mail"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -304,6 +305,9 @@ func (sg *SendGrid) buildRequest(msg providers.Message) rest.Request {
 		SetCustomArg("recipient_id", msg.RecipientID)
 	if msg.DeliveryID != "" {
 		m.SetCustomArg("delivery_id", msg.DeliveryID)
+		if msg.SendSeq > 0 {
+			m.SetCustomArg("send_seq", strconv.Itoa(msg.SendSeq))
+		}
 	}
 	m.Subject = msg.Subject
 	// Our own Message-ID lets a reply's In-Reply-To find the conversation.

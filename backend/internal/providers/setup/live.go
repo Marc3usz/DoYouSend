@@ -96,6 +96,10 @@ func (l *Live) SMS() providers.SMSSender { return l.state().provs.SMS }
 // SMSProfiler returns the current SMS profiler, or nil (see Providers.SMSProfiler).
 func (l *Live) SMSProfiler() sms.Profiler { return l.state().provs.SMSProfiler() }
 
+// SMSReporter returns the current gateway to ask about missing delivery reports,
+// or nil (see Providers.SMSReporter).
+func (l *Live) SMSReporter() providers.SMSReporter { return l.state().provs.SMSReporter() }
+
 // EmailProfiler returns the current e-mail profiler, or nil (see Providers.EmailProfiler).
 func (l *Live) EmailProfiler() email.Profiler { return l.state().provs.EmailProfiler() }
 

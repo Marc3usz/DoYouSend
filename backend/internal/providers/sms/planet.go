@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 
 	"github.com/Marc3usz/DoYouSend/backend/internal/messaging"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
@@ -79,6 +80,38 @@ func (p *Planet) SendSMS(ctx context.Context, b providers.SMSBatch) (providers.S
 	}, nil
 }
 
+// SMSReports implements providers.SMSReporter through getMessageInfo, which the
+// gateway allows once every 3 minutes.
+func (p *Planet) SMSReports(ctx context.Context, ids []string) ([]providers.SMSReport, error) {
+	mids := make([]smsplanet.MessageID, len(ids))
+	for i, id := range ids {
+		mids[i] = smsplanet.MessageID(id)
+	}
+	rows, err := p.client.MessageInfo(ctx, mids)
+	if err != nil {
+		var e *smsplanet.Error
+		if errors.As(err, &e) && e.Reason == smsplanet.ReasonAmbiguousInfo {
+			return nil, fmt.Errorf("%w: %w", providers.ErrAmbiguousReports, err)
+		}
+		return nil, PlanetError(err)
+	}
+	out := make([]providers.SMSReport, len(rows))
+	for i, r := range rows {
+		out[i] = providers.SMSReport{ProviderMessageID: string(r.MessageID), To: r.To, At: r.DeliveredAt}
+		switch {
+		case r.Delivered:
+			out[i].Status = providers.StatusDelivered
+		case r.Reason != "":
+			// The reason is free text and may hold a number: only a code is kept.
+			out[i].Status, out[i].Detail, out[i].ErrorCode = providers.StatusFailed, "delivery failed", "smsplanet_undelivered"
+			if n, err := strconv.Atoi(r.Reason); err == nil {
+				out[i].ErrorCode = "smsplanet_dlr_" + strconv.Itoa(n)
+			}
+		}
+	}
+	return out, nil
+}
+
 // GetProfile reports the account balance for the admin panel.
 func (p *Planet) GetProfile(ctx context.Context) (Profile, error) {
 	bal, err := p.client.Balance(ctx)
@@ -117,10 +150,15 @@ func PlanetError(err error) error {
 
 // PlanetStatus turns a delivery notification into a status event.
 func PlanetStatus(n smsplanet.Notification) providers.StatusEvent {
+	from := n.From
+	if from != "" && strings.Trim(from, "+0123456789 ") == "" {
+		from = smsplanet.NormalizeMSISDN(from) // a 2WAY number, E.164 as on the row
+	}
 	ev := providers.StatusEvent{
 		Provider: "smsplanet", Channel: providers.ChannelSMS,
 		ProviderMessageID: string(n.MessageID), To: n.To,
 		Status: providers.StatusDelivered, At: n.DeliveredAt,
+		From: from, SentAt: n.SentAt,
 	}
 	if ev.At.IsZero() {
 		ev.At = n.SentAt

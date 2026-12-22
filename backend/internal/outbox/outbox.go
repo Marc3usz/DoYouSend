@@ -39,8 +39,10 @@ type Job struct {
 	RFCMessageID string
 	InReplyTo    string
 	Attempts     int
-	SendSolo     bool
-	Parts        int
+	// SendSeq numbers this send of the row; unlike Attempts it never starts over.
+	SendSeq  int
+	SendSolo bool
+	Parts    int
 	// DryRun rows were enqueued under DRY_RUN and are only ever simulated, even
 	// when real sending was switched on while they waited.
 	DryRun bool
@@ -86,6 +88,13 @@ type NewDelivery struct {
 	DryRun bool
 }
 
+// Unreported is a sent SMS still waiting for its delivery report.
+type Unreported struct {
+	DeliveryID        string
+	ProviderMessageID string
+	To                string
+}
+
 // Pause is a stopped channel.
 type Pause struct {
 	Channel    providers.Channel `json:"channel"`
@@ -118,6 +127,12 @@ type Store interface {
 	// ApplyStatus applies a provider report. matched is false when no delivery
 	// carries the report's IDs yet (the processor retries it later).
 	ApplyStatus(ctx context.Context, ev providers.StatusEvent) (matched bool, err error)
+	// Unreported returns SMS sent through provider between maxAge and after ago
+	// whose delivery report has not come, at most n message IDs' worth, the
+	// longest unchecked first.
+	Unreported(ctx context.Context, provider string, after, maxAge time.Duration, n int) ([]Unreported, error)
+	// MarkChecked records that the provider was asked about these rows.
+	MarkChecked(ctx context.Context, ids []string) error
 	Pauses(ctx context.Context) ([]Pause, error)
 	Resume(ctx context.Context, channel providers.Channel) (bool, error)
 	// Discard lifts a pause and fails every row still queued on the channel, for

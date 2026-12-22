@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"time"
@@ -75,13 +76,44 @@ type StatusEvent struct {
 	To                string
 	// DeliveryID, when the provider echoes it (SendGrid custom_args), wins.
 	DeliveryID string
-	Status     DeliveryStatus
+	// SendSeq, when the provider echoes it, says which send of the row the
+	// report is about (Message.SendSeq); 0 when unknown.
+	SendSeq int
+	Status  DeliveryStatus
 	// ErrorCode is a stable, PII-free reason for a failure, e.g. "smsplanet_dlr_7".
 	ErrorCode string
 	// Detail is the short reason shown in the history.
 	Detail string
 	At     time.Time
+	// From and SentAt are the sender and the send time the provider reports.
+	// They find a delivery whose provider ID changed on the way (a buffered SMS).
+	From   string
+	SentAt time.Time
 }
+
+// SMSReport is what a gateway answers when asked about one sent SMS.
+type SMSReport struct {
+	ProviderMessageID string
+	To                string // E.164
+	// Status is delivered or failed; empty while the gateway does not know yet.
+	Status    DeliveryStatus
+	ErrorCode string
+	Detail    string
+	At        time.Time
+}
+
+// SMSReporter is an SMS gateway that can be asked about messages whose
+// delivery report never came.
+type SMSReporter interface {
+	Name() string
+	// SMSReports asks about up to 1000 message IDs at once. A number the
+	// gateway skipped is missing from the answer.
+	SMSReports(ctx context.Context, ids []string) ([]SMSReport, error)
+}
+
+// ErrAmbiguousReports means the gateway's answer cannot be matched to the IDs
+// asked about; asking about fewer at a time can.
+var ErrAmbiguousReports = errors.New("status answer does not match the message ids")
 
 // ErrMalformedReport means a webhook body could not be parsed.
 var ErrMalformedReport = errors.New("malformed delivery report")

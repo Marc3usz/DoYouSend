@@ -271,7 +271,7 @@ func (w *Worker) stop(ctx context.Context, unsent []Job, ch providers.Channel, d
 // row was enqueued, so a parse error here is permanent.
 func emailMessage(j Job) (providers.Message, error) {
 	msg := providers.Message{
-		RecipientID: j.RecipientID, DeliveryID: j.DeliveryID,
+		RecipientID: j.RecipientID, DeliveryID: j.DeliveryID, SendSeq: j.SendSeq,
 		To: j.To, Subject: j.Subject, Body: j.Body,
 		MessageID: j.RFCMessageID, InReplyTo: j.InReplyTo,
 	}
