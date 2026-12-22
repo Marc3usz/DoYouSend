@@ -480,6 +480,13 @@
 			display: none;
 		}
 	}
+	/* On the right, a toast with "Cofnij" would cover the send button. */
+	@media (min-width: 60.01rem) {
+		:global(body:has(.inbox) .toaster) {
+			right: auto;
+			left: var(--space-4);
+		}
+	}
 	.pager .spacer {
 		width: 5rem;
 	}

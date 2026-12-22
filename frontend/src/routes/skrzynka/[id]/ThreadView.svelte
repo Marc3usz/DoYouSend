@@ -31,7 +31,10 @@
 	let { data }: Pick<PageProps, 'data'> = $props();
 
 	// Replaced by a fresher copy after a reply or a poll, until the page loads again.
-	let thread = $derived(data.thread);
+	// Two steps on purpose: refreshing only the list renews `data` as well, and
+	// must not bring the older copy of the thread back.
+	const loaded = $derived(data.thread);
+	let thread = $derived(loaded);
 	// The component is created anew for every conversation (+page.svelte).
 	const id = untrack(() => data.thread.id);
 
@@ -494,6 +497,7 @@
 		margin-right: var(--space-2);
 	}
 	.admin {
+		padding: var(--space-3) var(--space-4);
 		display: flex;
 		flex-wrap: wrap;
 		gap: var(--space-4);
@@ -546,6 +550,9 @@
 		font-size: var(--text-sm);
 		color: var(--color-text-muted);
 		margin-bottom: var(--space-2);
+	}
+	.bubble header span {
+		flex: 1 1 8rem;
 	}
 	.bubble header time {
 		margin-left: auto;
