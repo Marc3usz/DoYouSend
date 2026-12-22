@@ -345,8 +345,9 @@ func loadContact(ctx context.Context, tx pgx.Tx, convID string) (contact, error)
 }
 
 func reply(ctx context.Context, tx pgx.Tx, in ReplyInput) (Message, bool, error) {
-	body := strings.TrimSpace(in.Body)
-	if body == "" {
+	// Sent exactly as written, like a campaign: only an empty one is refused.
+	body := in.Body
+	if strings.TrimSpace(body) == "" {
 		return Message{}, false, ErrEmptyBody
 	}
 	if !isUUID(in.ConversationID) {

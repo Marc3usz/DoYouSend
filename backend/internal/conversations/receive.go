@@ -303,7 +303,7 @@ func staffReply(ctx context.Context, tx pgx.Tx, in Inbound, p ReceivePolicy, con
 		ConversationID: convID, AuthorID: staff, AuthorIsAdmin: admin, EventID: in.EventID,
 		// Only what was written above the quote. An answer that is all quote is
 		// refused: the copy's text and link are for staff, not for the recipient.
-		Body: in.BodyStripped, Defaults: p.Defaults,
+		Body: strings.TrimSpace(in.BodyStripped), Defaults: p.Defaults,
 	})
 	for _, refusal := range []error{ErrOptedOut, ErrNoChannel, ErrTooLong, ErrEmptyBody} {
 		if errors.Is(err, refusal) {

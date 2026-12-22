@@ -572,3 +572,29 @@ func TestSimulationAddressesSMS(t *testing.T) {
 		}
 	}
 }
+
+// The e-mail and the SMS carry the reply byte for byte, spaces around included.
+func TestReplyBodyIsNotReformatted(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	b := w.campaign(t, w.teacher)
+	stored, _ := w.camp.Batch(ctx, b.ID)
+	conv := stored.Plan.Recipients[0].ConversationID
+	const body = "  Dziękuję.\n\nDo zobaczenia \n"
+	in := conversations.ReplyInput{
+		ConversationID: conv, AuthorID: w.teacher, Body: body, Defaults: w.policy().Defaults,
+		Channels: []providers.Channel{providers.ChannelEmail, providers.ChannelSMS},
+	}
+	msg, _, err := w.conv.Reply(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := w.pool.QueryRow(ctx, `SELECT body FROM messages WHERE id = $1`, msg.ID).Scan(&got); err != nil || got != body {
+		t.Errorf("stored body = %q, %v; want %q", got, err, body)
+	}
+	in.Body = " \n "
+	if _, _, err := w.conv.Reply(ctx, in); !errors.Is(err, conversations.ErrEmptyBody) {
+		t.Errorf("blank reply: %v, want ErrEmptyBody", err)
+	}
+}
