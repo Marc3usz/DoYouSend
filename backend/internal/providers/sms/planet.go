@@ -90,7 +90,8 @@ func (p *Planet) SMSReports(ctx context.Context, ids []string) ([]providers.SMSR
 	rows, err := p.client.MessageInfo(ctx, mids)
 	if err != nil {
 		var e *smsplanet.Error
-		if errors.As(err, &e) && e.Reason == smsplanet.ReasonAmbiguousInfo {
+		if errors.As(err, &e) && (e.Reason == smsplanet.ReasonAmbiguousInfo || e.Reason == smsplanet.ReasonBadResponse) {
+			// Text without a table says nothing about any ID; one of them may be why.
 			return nil, fmt.Errorf("%w: %w", providers.ErrAmbiguousReports, err)
 		}
 		return nil, PlanetError(err)

@@ -401,7 +401,7 @@ func (s *PGStore) RequeueFailed(ctx context.Context, id string, includeUncertain
 			UPDATE deliveries d SET status = 'queued', next_attempt_at = now(), provider_message_id = NULL,
 			       send_solo = false, simulated = false, attempts = 0,
 			       billed_parts_before_retry = d.billed_parts_before_retry + coalesce(d.billed_parts, 0),
-			       billed_parts = NULL,
+			       billed_parts = NULL, sent_at = NULL, delivered_at = NULL, report_checked_at = NULL,
 			       to_address = CASE d.channel WHEN 'email' THEN coalesce(r.email, d.to_address)
 			                                   ELSE coalesce(r.phone, d.to_address) END,
 			       updated_at = now()

@@ -408,10 +408,14 @@ const adoptWindow = 30 * time.Minute
 // adoptSMS finds the SMS a report is about when we do not know its ID, by number,
 // sender and send time. Two kinds of rows have no final ID: a request the gateway
 // buffered (SMSPlanet answers with a temporary "B-..." ID and does not say which
-// one the report carries) and one whose answer never reached us (unknown). The
-// row takes over the reported ID. It returns "" unless exactly one row fits, and
-// while an SMS to the same number is being sent: the report may be about that
-// one, whose ID is not recorded yet. The report is then tried again later.
+// one the report carries; it may have been settled by asking the gateway) and one
+// whose answer never reached us (unknown). The row takes over the reported ID.
+//
+// A wrong match would mark somebody's SMS failed and invite a second one, so it
+// returns "" unless exactly one row fits, and also while an SMS to the number is
+// being sent (its ID is not recorded yet) or was sent again within a day (the
+// report may be about the earlier send, whose ID is gone). Such a report is tried
+// again later, and the reconciler settles the row in any case.
 func adoptSMS(ctx context.Context, tx pgx.Tx, ev providers.StatusEvent) (string, error) {
 	if ev.SentAt.IsZero() || strings.HasPrefix(ev.ProviderMessageID, "B-") {
 		return "", nil
@@ -419,11 +423,10 @@ func adoptSMS(ctx context.Context, tx pgx.Tx, ev providers.StatusEvent) (string,
 	rows, err := tx.Query(ctx, `
 		SELECT d.id::text FROM deliveries d
 		WHERE d.channel = 'sms' AND d.provider = $1 AND d.to_address = $2 AND ($3 = '' OR d.from_address = $3)
-		  AND ((d.status = 'sent' AND d.provider_message_id LIKE 'B-%')
-		       OR (d.status = 'unknown' AND d.provider_message_id IS NULL))
+		  AND (d.provider_message_id LIKE 'B-%' OR (d.status = 'unknown' AND d.provider_message_id IS NULL))
 		  AND coalesce(d.sent_at, d.updated_at) BETWEEN $4::timestamptz - $5::interval AND $4::timestamptz + $5::interval
 		  AND NOT EXISTS (SELECT 1 FROM deliveries o WHERE o.channel = 'sms' AND o.to_address = $2
-		                  AND o.status = 'sending')
+		                  AND (o.status = 'sending' OR (o.send_seq > 1 AND o.updated_at > now() - interval '1 day')))
 		LIMIT 2 FOR UPDATE OF d`, ev.Provider, ev.To, ev.From, ev.SentAt, adoptWindow.String())
 	if err != nil {
 		return "", fmt.Errorf("find sms by number: %w", err)
@@ -445,18 +448,17 @@ func adoptSMS(ctx context.Context, tx pgx.Tx, ev providers.StatusEvent) (string,
 // Unreported implements Store.
 func (s *PGStore) Unreported(ctx context.Context, provider string, after, maxAge time.Duration, n int) ([]Unreported, error) {
 	rows, err := s.pool.Query(ctx, `
-		WITH waiting AS (
-			SELECT id::text AS id, provider_message_id, to_address, sent_at, report_checked_at
-			FROM deliveries
+		WITH picked AS (
+			SELECT provider_message_id, min(report_checked_at) AS checked, min(sent_at) AS sent FROM deliveries
 			WHERE channel = 'sms' AND provider = $1 AND status = 'sent' AND NOT simulated
 			  AND provider_message_id IS NOT NULL
 			  AND sent_at BETWEEN now() - $3::interval AND now() - $2::interval
-		), picked AS (
-			SELECT provider_message_id FROM waiting GROUP BY provider_message_id
-			ORDER BY min(report_checked_at) NULLS FIRST, min(sent_at) LIMIT $4
+			GROUP BY provider_message_id ORDER BY checked NULLS FIRST, sent LIMIT $4
 		)
-		SELECT w.id, w.provider_message_id, w.to_address FROM waiting w JOIN picked USING (provider_message_id)
-		ORDER BY w.sent_at, w.id`, provider, after.String(), maxAge.String(), n)
+		SELECT d.id::text, d.provider_message_id, d.to_address, d.status = 'sent'
+		FROM deliveries d JOIN picked p USING (provider_message_id)
+		WHERE d.channel = 'sms' AND d.provider = $1
+		ORDER BY p.checked NULLS FIRST, p.sent, d.provider_message_id, d.id`, provider, after.String(), maxAge.String(), n)
 	if err != nil {
 		return nil, fmt.Errorf("list unreported sms: %w", err)
 	}

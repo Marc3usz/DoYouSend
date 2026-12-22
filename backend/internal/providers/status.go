@@ -93,6 +93,8 @@ type StatusEvent struct {
 
 // SMSReport is what a gateway answers when asked about one sent SMS.
 type SMSReport struct {
+	// ProviderMessageID is a guess when several IDs were asked about at once:
+	// the answer may not say which message a row belongs to. Match by To.
 	ProviderMessageID string
 	To                string // E.164
 	// Status is delivered or failed; empty while the gateway does not know yet.

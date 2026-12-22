@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
@@ -86,13 +87,11 @@ func (r *Reconciler) Once(ctx context.Context) (int, error) {
 	if err != nil || len(waiting) == 0 {
 		return 0, err
 	}
-	var ids, rows []string
-	seen := map[string]bool{}
-	for _, u := range waiting {
-		rows = append(rows, u.DeliveryID)
-		if !seen[u.ProviderMessageID] {
-			seen[u.ProviderMessageID] = true
-			ids = append(ids, u.ProviderMessageID)
+	ids, asked := question(waiting)
+	var rows []string
+	for _, u := range asked {
+		if u.Waiting {
+			rows = append(rows, u.DeliveryID)
 		}
 	}
 	reports, err := gw.SMSReports(ctx, ids)
@@ -110,18 +109,27 @@ func (r *Reconciler) Once(ctx context.Context) (int, error) {
 	}
 	r.limit = min(r.limit*2, r.cfg.MaxIDs)
 
-	type key struct{ id, to string }
-	found := make(map[key]providers.SMSReport, len(reports))
-	known := map[string]bool{}
+	// No number belongs to two of the messages asked about, so the number alone
+	// says which SMS a row is about. The answer carries no message IDs, and the
+	// order of its parts is not documented.
+	found := make(map[string]providers.SMSReport, len(reports))
 	for _, rep := range reports {
-		found[key{rep.ProviderMessageID, rep.To}] = rep
-		known[rep.ProviderMessageID] = true
+		found[rep.To] = rep
+	}
+	listed := map[string]bool{} // messages the answer says anything about
+	for _, u := range asked {
+		if _, ok := found[u.To]; ok {
+			listed[u.ProviderMessageID] = true
+		}
 	}
 	settled, skipped := 0, 0
-	for _, u := range waiting {
-		rep, ok := found[key{u.ProviderMessageID, u.To}]
+	for _, u := range asked {
+		if !u.Waiting {
+			continue
+		}
+		rep, ok := found[u.To]
 		if !ok {
-			if !known[u.ProviderMessageID] {
+			if !listed[u.ProviderMessageID] {
 				continue // nothing about the message yet (still buffered)
 			}
 			// The gateway lists the message's other numbers but not this one: it
@@ -141,7 +149,31 @@ func (r *Reconciler) Once(ctx context.Context) (int, error) {
 		settled++
 	}
 	if settled > 0 {
-		r.logger.Info("outbox: sms reports collected", "asked", len(waiting), "settled", settled, "skipped_by_gateway", skipped)
+		r.logger.Info("outbox: sms reports collected", "asked", len(rows), "settled", settled, "skipped_by_gateway", skipped)
 	}
 	return settled, r.store.MarkChecked(ctx, rows)
+}
+
+// question picks the messages to ask about in one go so that no number occurs
+// in two of them. The rest wait for a later question.
+func question(waiting []Unreported) (ids []string, asked []Unreported) {
+	byID := map[string][]Unreported{}
+	var order []string
+	for _, u := range waiting {
+		if _, ok := byID[u.ProviderMessageID]; !ok {
+			order = append(order, u.ProviderMessageID)
+		}
+		byID[u.ProviderMessageID] = append(byID[u.ProviderMessageID], u)
+	}
+	used := map[string]bool{}
+	for _, id := range order {
+		if slices.ContainsFunc(byID[id], func(u Unreported) bool { return used[u.To] }) {
+			continue
+		}
+		for _, u := range byID[id] {
+			used[u.To] = true
+		}
+		ids, asked = append(ids, id), append(asked, byID[id]...)
+	}
+	return ids, asked
 }

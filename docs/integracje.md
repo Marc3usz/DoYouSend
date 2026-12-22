@@ -186,8 +186,9 @@ API 2.3.0: https://smsplanet.pl/doc/slate/index.html.
 - **ID buforowane `B-…`:** bramka kolejkuje żądania powyżej ok. 30/min. Takie ID działa tylko
   w `getMessageInfo`. Dokumentacja nie mówi, czy raport doręczenia niesie ID `B-…` czy końcowe.
   Obsługujemy oba: raport z nieznanym ID dopasowujemy po numerze, nadawcy i godzinie wysłania
-  (± 30 min) do jedynego SMS-a z ID `B-…` albo z niepewnym wynikiem (`unknown`). Gdy pasuje więcej
-  niż jeden albo do tego numeru właśnie coś wychodzi, raport czeka na kolejną próbę.
+  (± 30 min) do jedynego SMS-a z ID `B-…` albo z niepewnym wynikiem (`unknown`). Nie zgadujemy, gdy
+  pasuje więcej niż jeden, gdy do tego numeru właśnie coś wychodzi albo gdy SMS był ponawiany
+  w ciągu doby. Taki SMS rozliczy uzgadnianie.
 - **Raporty doręczeń:** webhook `MESSAGE_NOTIFICATION_WEBHOOK` (jeden na konto, rejestrowany
   przez API). Nagłówek `Signature` = Base64(HMAC-SHA256(surowe ciało, Signature Key z panelu));
   wektor testowy z dokumentacji jest w testach. Wszystkie wartości to napisy (`"delivered":"true"`),
@@ -200,7 +201,8 @@ API 2.3.0: https://smsplanet.pl/doc/slate/index.html.
   o SMS-y, które od 15 minut do 72 godzin mają status „wysłano” bez raportu. Doręczone
   i niedoręczone dostają końcowy status. Numer, którego bramka nie wymienia, choć wymienia inne
   z tego samego żądania, dostaje błąd „bramka pominęła ten numer” i można go ponowić. Przy
-  `DRY_RUN` nikogo nie pytamy.
+  `DRY_RUN` nikogo nie pytamy. Odpowiedź bramki nie podaje ID wiadomości, dlatego w jednym pytaniu
+  żaden numer nie występuje dwa razy, a wynik przypisujemy po numerze, nie po kolejności.
 - **Konto:** saldo (`getBalance`), numery 2WAY (`getSenderFields`, `product=2WAY`), liczenie części,
   czarna lista (opt-out „STOP”), anulowanie zaplanowanej wysyłki.
 

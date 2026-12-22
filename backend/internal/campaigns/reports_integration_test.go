@@ -4,13 +4,18 @@ package campaigns_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Marc3usz/DoYouSend/backend/internal/campaigns"
 	"github.com/Marc3usz/DoYouSend/backend/internal/outbox"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
+	"github.com/Marc3usz/DoYouSend/backend/internal/providers/sms"
 )
 
 // askedGateway answers questions about missing reports.
@@ -237,5 +242,125 @@ func TestLateReportAboutEarlierSendIsIgnored(t *testing.T) {
 	}
 	if status, _, _ := f.statusOf(t, first.DeliveryID); status != "failed" {
 		t.Errorf("status after its own bounce = %s, want failed", status)
+	}
+}
+
+// planetAnswering is the real SMSPlanet adapter in front of a canned getMessageInfo answer.
+func planetAnswering(t *testing.T, message string) *sms.Planet {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"result": "OK", "message": message})
+	}))
+	t.Cleanup(srv.Close)
+	p, err := sms.NewPlanet(sms.PlanetConfig{BaseURL: srv.URL, Token: "t"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func infoTable(number, delivered string) string {
+	return `"Numer telefonu";"Dostarczono";"Data dostarczenia";"Powód odrzucenia";"Pobrano opłatę"` + "\n" +
+		`"` + strings.TrimPrefix(number, "+48") + `";"` + delivered + `";"18-12-2026 10:00:05";"9";"TAK"`
+}
+
+func TestReconcileDoesNotDependOnTheOrderOfTheAnswer(t *testing.T) {
+	f := newFixture(t, 2)
+	ctx := context.Background()
+	f.create(t, []providers.Channel{providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	for i, p := range f.people {
+		if _, err := f.pool.Exec(ctx, `UPDATE deliveries SET provider = 'smsplanet', status = 'sent', provider_message_id = $2,
+			sent_at = now() - interval '1 hour' + make_interval(secs => $3) WHERE to_address = $1`, p.Phone, fmt.Sprintf("m%d", i), i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Asked about m0 and m1, the gateway answers about m1 first.
+	gw := planetAnswering(t, infoTable(f.people[1].Phone, "NIE")+"\n\n"+infoTable(f.people[0].Phone, "TAK"))
+	if n, err := outbox.NewReconciler(f.queue, func() providers.SMSReporter { return gw }, outbox.ReconcileConfig{}, nil).Once(ctx); err != nil || n != 2 {
+		t.Fatalf("Once() = %d, %v", n, err)
+	}
+	for i, want := range []string{"delivered:", "failed:smsplanet_dlr_9"} {
+		var got string
+		_ = f.pool.QueryRow(ctx, `SELECT status::text || ':' || coalesce(error_code, '') FROM deliveries WHERE to_address = $1`, f.people[i].Phone).Scan(&got)
+		if got != want {
+			t.Errorf("recipient %d = %s, want %s", i, got, want)
+		}
+	}
+}
+
+func TestReconcileNeverAsksAboutOneNumberTwiceAtOnce(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	for range 2 {
+		f.create(t, []providers.Channel{providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE deliveries SET status = 'sent', provider_message_id = 'm-' || id, sent_at = now() - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	g := &askedGateway{answer: func([]string) ([]providers.SMSReport, error) {
+		return []providers.SMSReport{{To: f.people[0].Phone, Status: providers.StatusDelivered}}, nil
+	}}
+	r := f.reconciler(g)
+	for i := range 2 {
+		if n, err := r.Once(ctx); err != nil || n != 1 || len(g.asked[i]) != 1 {
+			t.Fatalf("question %d: settled %d, %v, asked %v; want one message at a time", i, n, err, g.asked)
+		}
+	}
+}
+
+func TestReconcileMovesOnFromAnUnreadableAnswer(t *testing.T) {
+	f := newFixture(t, 1)
+	f.create(t, []providers.Channel{providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	id := f.smsRow(t, `provider = 'smsplanet', status = 'sent', provider_message_id = '77', sent_at = now() - interval '1 hour'`)
+	gw := planetAnswering(t, "Brak danych")
+	if _, err := outbox.NewReconciler(f.queue, func() providers.SMSReporter { return gw }, outbox.ReconcileConfig{}, nil).Once(context.Background()); err == nil {
+		t.Error("Once() = nil error, want the unreadable answer reported")
+	}
+	var checked bool
+	if err := f.pool.QueryRow(context.Background(), `SELECT report_checked_at IS NOT NULL FROM deliveries WHERE id = $1`, id).Scan(&checked); err != nil || !checked {
+		t.Errorf("checked = %v, %v; the message must let the others have their turn", checked, err)
+	}
+}
+
+func TestSettledBufferedSMSStillCountsAsACandidate(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	f.create(t, []providers.Channel{providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	first := f.smsRow(t, `status = 'delivered', provider_message_id = 'B-5-1', sent_at = now() - interval '20 minutes'`)
+	f.create(t, []providers.Channel{providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	if _, err := f.pool.Exec(ctx, `UPDATE deliveries SET status = 'sent', provider_message_id = 'B-5-2', sent_at = now() - interval '19 minutes' WHERE id <> $1`, first); err != nil {
+		t.Fatal(err)
+	}
+	matched, err := f.queue.ApplyStatus(ctx, providers.StatusEvent{Provider: "testsms", Channel: providers.ChannelSMS, ProviderMessageID: "501",
+		To: f.people[0].Phone, SentAt: time.Now().Add(-20 * time.Minute), Status: providers.StatusFailed})
+	if err != nil || matched {
+		t.Errorf("matched = %v, %v; the report may be about either SMS", matched, err)
+	}
+}
+
+func TestReportAboutTheFirstSendDoesNotTouchARetriedSMS(t *testing.T) {
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	b := f.create(t, []providers.Channel{providers.ChannelSMS}, campaigns.ReplyPolicy{})
+	gw := &scriptedSMS{}
+	w := outbox.New(f.queue, senders{sms: gw}, outbox.Config{}, nil)
+	drain(t, w)
+	id := f.smsRow(t, `status = 'failed', error_class = 'permanent', error_code = 'x', sent_at = now() - interval '5 minutes'`)
+	if _, err := f.pool.Exec(ctx, `UPDATE campaigns SET status = 'done_with_errors'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.RequeueFailed(ctx, b.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, w)
+	f.smsRow(t, `provider_message_id = 'B-5-7'`)
+	var fresh bool
+	if err := f.pool.QueryRow(ctx, `SELECT sent_at > now() - interval '1 minute' FROM deliveries WHERE id = $1`, id).Scan(&fresh); err != nil || !fresh {
+		t.Errorf("send time after a retry is still the first one (%v)", err)
+	}
+	matched, err := f.queue.ApplyStatus(ctx, providers.StatusEvent{Provider: "testsms", Channel: providers.ChannelSMS, ProviderMessageID: "sms-1",
+		To: f.people[0].Phone, SentAt: time.Now().Add(-5 * time.Minute), Status: providers.StatusFailed})
+	if status, _, pid := f.statusOf(t, id); err != nil || matched || status != "sent" || pid != "B-5-7" {
+		t.Errorf("matched = %v, %v, row = %s %s; want the retried SMS untouched", matched, err, status, pid)
 	}
 }

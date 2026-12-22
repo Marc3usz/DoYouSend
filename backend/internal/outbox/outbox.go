@@ -88,11 +88,14 @@ type NewDelivery struct {
 	DryRun bool
 }
 
-// Unreported is a sent SMS still waiting for its delivery report.
+// Unreported is one number of a sent SMS message that lacks delivery reports.
 type Unreported struct {
 	DeliveryID        string
 	ProviderMessageID string
 	To                string
+	// Waiting is false for a number whose report has come; it only helps to
+	// recognise the message in the gateway's answer.
+	Waiting bool
 }
 
 // Pause is a stopped channel.
@@ -127,9 +130,9 @@ type Store interface {
 	// ApplyStatus applies a provider report. matched is false when no delivery
 	// carries the report's IDs yet (the processor retries it later).
 	ApplyStatus(ctx context.Context, ev providers.StatusEvent) (matched bool, err error)
-	// Unreported returns SMS sent through provider between maxAge and after ago
-	// whose delivery report has not come, at most n message IDs' worth, the
-	// longest unchecked first.
+	// Unreported returns the SMS of up to n message IDs sent through provider
+	// between maxAge and after ago that still lack a delivery report, the longest
+	// unchecked first. Numbers of those messages already settled are included.
 	Unreported(ctx context.Context, provider string, after, maxAge time.Duration, n int) ([]Unreported, error)
 	// MarkChecked records that the provider was asked about these rows.
 	MarkChecked(ctx context.Context, ids []string) error
