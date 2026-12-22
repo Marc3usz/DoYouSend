@@ -404,6 +404,11 @@ func reply(ctx context.Context, tx pgx.Tx, in ReplyInput) (Message, bool, error)
 		}
 	}
 
+	smsParts := messaging.MeasureSMS(body).Parts
+	if limit := in.Defaults.SMSMaxParts; limit > 0 && smsParts > limit && slices.Contains(channels, providers.ChannelSMS) {
+		return Message{}, false, ErrTooLong
+	}
+
 	subject := strings.TrimSpace(in.Subject)
 	if subject == "" && slices.Contains(channels, providers.ChannelEmail) {
 		subject = replySubject(lastSubject)
@@ -446,7 +451,7 @@ func reply(ctx context.Context, tx pgx.Tx, in ReplyInput) (Message, bool, error)
 			nd.Parts = 1
 		case providers.ChannelSMS:
 			nd.Provider, nd.To, nd.From = in.Defaults.SMSProvider, c.phone, smsFrom
-			nd.Parts = messaging.MeasureSMS(body).Parts
+			nd.Parts = smsParts
 		}
 		queue = append(queue, nd)
 		msg.Deliveries = append(msg.Deliveries, DeliveryState{Channel: string(ch), Status: string(providers.StatusQueued)})

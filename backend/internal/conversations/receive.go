@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/Marc3usz/DoYouSend/backend/internal/messaging"
 	"github.com/Marc3usz/DoYouSend/backend/internal/outbox"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
 	"golang.org/x/text/unicode/norm"
@@ -29,9 +30,62 @@ func (s *PGStore) Receive(ctx context.Context, in Inbound, p ReceivePolicy) (Rec
 		return err
 	})
 	if err != nil {
+		var refused *staffReplyError
+		if errors.As(err, &refused) {
+			// The staff member believes the reply went out; tell them it did not.
+			if nerr := s.notifyRefused(ctx, refused, p); nerr != nil {
+				return ReceiveResult{}, fmt.Errorf("receive %s: %w", in.Channel, errors.Join(err, nerr))
+			}
+			return ReceiveResult{ConversationID: refused.convID, StaffReply: true, Notified: 1}, fmt.Errorf("receive %s: %w", in.Channel, err)
+		}
 		return ReceiveResult{}, fmt.Errorf("receive %s: %w", in.Channel, err)
 	}
 	return res, nil
+}
+
+// staffReplyError is a reply written in a staff mailbox that cannot be passed on
+// for a reason retrying does not change.
+type staffReplyError struct {
+	convID, staff, name string
+	reason              error
+}
+
+func (e *staffReplyError) Error() string { return "staff reply: " + e.reason.Error() }
+func (e *staffReplyError) Unwrap() error { return e.reason }
+
+// notifyRefused e-mails the author of a refused reply why it was not sent. The
+// text of the reply is not repeated.
+func (s *PGStore) notifyRefused(ctx context.Context, e *staffReplyError, p ReceivePolicy) error {
+	reason := "nie udało się jej przekazać"
+	switch {
+	case errors.Is(e.reason, ErrOptedOut):
+		reason = "ta osoba zrezygnowała z wiadomości tym kanałem"
+	case errors.Is(e.reason, ErrNoChannel):
+		reason = "tej osoby nie ma już w bazie odbiorców albo nie ma do niej kontaktu"
+	case errors.Is(e.reason, ErrTooLong):
+		reason = "jest za długa na SMS, a treści nigdy nie skracamy"
+	case errors.Is(e.reason, ErrEmptyBody):
+		reason = "była pusta (sam cytat albo załącznik)"
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var to string
+		if err := tx.QueryRow(ctx, `SELECT email FROM users WHERE id = $1`, e.staff).Scan(&to); err != nil {
+			return fmt.Errorf("read staff address: %w", err)
+		}
+		body := fmt.Sprintf("Twoja odpowiedź do: %s nie została wysłana, bo %s.\n", e.name, reason)
+		if link := threadLink(p.AppURL, e.convID); link != "" {
+			body += "Otwórz wątek i odpowiedz z aplikacji: " + link + "\n"
+		}
+		_, err := queueStaffMail(ctx, tx, e.convID, "notice", "Odpowiedź niewysłana: "+e.name, body, to, p)
+		return err
+	})
+}
+
+func threadLink(appURL, convID string) string {
+	if appURL == "" {
+		return ""
+	}
+	return strings.TrimRight(appURL, "/") + "/skrzynka/" + convID
 }
 
 func receive(ctx context.Context, tx pgx.Tx, in Inbound, p ReceivePolicy) (ReceiveResult, error) {
@@ -142,13 +196,39 @@ func receive(ctx context.Context, tx pgx.Tx, in Inbound, p ReceivePolicy) (Recei
 		}
 		res.OptedOut = tag.RowsAffected() > 0
 	}
+	if res.OptedOut && strings.TrimSpace(p.OptOutConfirmation) != "" {
+		if err := confirmOptOut(ctx, tx, convID, in, p); err != nil {
+			return res, err
+		}
+		res.Notified++
+	}
 
 	n, err := notifyOwner(ctx, tx, convID, in, c, p)
 	if err != nil {
 		return res, err
 	}
-	res.Notified = n
+	res.Notified += n
 	return res, nil
+}
+
+// confirmOptOut queues the one SMS that answers an opt-out keyword. It is a
+// notice, not a reply: the outbox holds back campaigns and replies to somebody
+// who opted out, and this message must still go.
+func confirmOptOut(ctx context.Context, tx pgx.Tx, convID string, in Inbound, p ReceivePolicy) error {
+	body := strings.TrimSpace(p.OptOutConfirmation)
+	from := in.To
+	if from == "" {
+		from = p.Defaults.SMSFrom
+	}
+	var msgID string
+	if err := tx.QueryRow(ctx, `INSERT INTO messages (conversation_id, direction, kind, body, phone_snapshot)
+		VALUES ($1, 'out', 'notice', $2, $3) RETURNING id::text`, convID, body, in.From).Scan(&msgID); err != nil {
+		return fmt.Errorf("insert opt-out confirmation: %w", err)
+	}
+	return outbox.Insert(ctx, tx, []outbox.NewDelivery{{
+		MessageID: msgID, Channel: providers.ChannelSMS, Provider: p.Defaults.SMSProvider, DryRun: p.Defaults.DryRun,
+		To: in.From, From: from, Parts: messaging.MeasureSMS(body).Parts,
+	}})
 }
 
 // tokenConversation finds the conversation of an r+<token>@ address.
@@ -197,16 +277,19 @@ func staffReply(ctx context.Context, tx pgx.Tx, in Inbound, p ReceivePolicy, con
 	if c.owner != staff && !admin {
 		return ReceiveResult{}, fmt.Errorf("%w: not the owner of the conversation", ErrStaffNotAuthenticated)
 	}
-	body := in.BodyStripped
-	if strings.TrimSpace(body) == "" {
-		body = in.Body
-	}
 	msg, _, err := reply(ctx, tx, ReplyInput{
 		// No subject: the reply takes "Re:" the recipient's last subject, not
 		// the internal one of the copy the staff member answered.
 		ConversationID: convID, AuthorID: staff, AuthorIsAdmin: admin, EventID: in.EventID,
-		Body: body, Defaults: p.Defaults,
+		// Only what was written above the quote. An answer that is all quote is
+		// refused: the copy's text and link are for staff, not for the recipient.
+		Body: in.BodyStripped, Defaults: p.Defaults,
 	})
+	for _, refusal := range []error{ErrOptedOut, ErrNoChannel, ErrTooLong, ErrEmptyBody} {
+		if errors.Is(err, refusal) {
+			return ReceiveResult{}, &staffReplyError{convID: convID, staff: staff, name: nameOf(c), reason: err}
+		}
+	}
 	if err != nil {
 		return ReceiveResult{}, err
 	}
@@ -427,10 +510,7 @@ func notifyOwner(ctx context.Context, tx pgx.Tx, convID string, in Inbound, c co
 	default:
 		return 0, nil
 	}
-	name := c.name
-	if name == "" {
-		name = "nieznany nadawca"
-	}
+	name := nameOf(c)
 	channelName := "e-mail"
 	if in.Channel == providers.ChannelSMS {
 		channelName = "SMS"
@@ -438,10 +518,7 @@ func notifyOwner(ctx context.Context, tx pgx.Tx, convID string, in Inbound, c co
 	if in.Subject != "" {
 		subject = in.Subject
 	}
-	link := ""
-	if p.AppURL != "" {
-		link = strings.TrimRight(p.AppURL, "/") + "/skrzynka/" + convID
-	}
+	link := threadLink(p.AppURL, convID)
 	var mailSubject, body string
 	if kind == "forward" {
 		mailSubject = fmt.Sprintf("Odpowiedź od %s (%s)", name, channelName)
@@ -469,25 +546,42 @@ func notifyOwner(ctx context.Context, tx pgx.Tx, convID string, in Inbound, c co
 		}
 	}
 
+	return queueStaffMail(ctx, tx, convID, kind, mailSubject, body, ownerEmail, p)
+}
+
+func nameOf(c contact) string {
+	if c.name == "" {
+		return "nieznany nadawca"
+	}
+	return c.name
+}
+
+// queueStaffMail stores and queues an e-mail to a staff mailbox: a copy of an
+// answer (kind forward, answered through the conversation token) or a notice.
+func queueStaffMail(ctx context.Context, tx pgx.Tx, convID, kind, subject, body, to string, p ReceivePolicy) (int, error) {
 	var msgID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO messages (conversation_id, direction, kind, subject, body, email_snapshot)
 		VALUES ($1, 'out', $2, $3, $4, $5) RETURNING id::text`,
-		convID, kind, mailSubject, body, ownerEmail).Scan(&msgID); err != nil {
+		convID, kind, subject, body, to).Scan(&msgID); err != nil {
 		return 0, fmt.Errorf("insert %s: %w", kind, err)
 	}
 	from := p.Defaults.EmailFrom
 	nd := outbox.NewDelivery{
 		MessageID: msgID, Channel: providers.ChannelEmail, Provider: p.Defaults.EmailProvider, DryRun: p.Defaults.DryRun,
-		To: ownerEmail, From: formatAddress(from), Parts: 1,
+		To: to, From: formatAddress(from), Parts: 1,
 		RFCMessageID: "<m-" + msgID + "@" + messageDomain(p.Defaults.ReplyDomain, from.Email) + ">",
 	}
 	if kind == "forward" && p.Defaults.ReplyDomain != "" {
+		c, err := loadContact(ctx, tx, convID)
+		if err != nil {
+			return 0, err
+		}
 		toks, err := ReplyTokens(ctx, tx, []string{convID})
 		if err != nil {
 			return 0, err
 		}
-		nd.ReplyTo = formatAddress(providers.Address{Name: "DoYouSend: " + name, Email: ReplyAddress(toks[convID], p.Defaults.ReplyDomain)})
+		nd.ReplyTo = formatAddress(providers.Address{Name: "DoYouSend: " + nameOf(c), Email: ReplyAddress(toks[convID], p.Defaults.ReplyDomain)})
 	}
 	if err := outbox.Insert(ctx, tx, []outbox.NewDelivery{nd}); err != nil {
 		return 0, err

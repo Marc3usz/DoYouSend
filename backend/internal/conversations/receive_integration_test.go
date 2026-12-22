@@ -7,12 +7,14 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Marc3usz/DoYouSend/backend/internal/campaigns"
 	"github.com/Marc3usz/DoYouSend/backend/internal/conversations"
 	"github.com/Marc3usz/DoYouSend/backend/internal/groups"
+	"github.com/Marc3usz/DoYouSend/backend/internal/outbox"
 	"github.com/Marc3usz/DoYouSend/backend/internal/platform/database/dbtest"
 	"github.com/Marc3usz/DoYouSend/backend/internal/providers"
 	"github.com/Marc3usz/DoYouSend/backend/internal/recipients"
@@ -361,5 +363,117 @@ func TestOtherStaffWritingToThreadIsAnAnswer(t *testing.T) {
 	_ = w.pool.QueryRow(ctx, `SELECT direction FROM messages WHERE id = $1`, res.MessageID).Scan(&dir)
 	if dir != "in" {
 		t.Errorf("message direction = %q, want in", dir)
+	}
+}
+
+// staffMail is what the teacher writes back to the copy of an answer.
+func (w world) staffMail(t *testing.T, conv, text string) conversations.Inbound {
+	t.Helper()
+	return conversations.Inbound{Channel: providers.ChannelEmail, From: "nauczyciel@szkola.example.test",
+		Recipients: []string{conversations.ReplyAddress(token(t, w, conv), replyDomain)},
+		Body:       text + "\n\n> cytat", BodyStripped: text, Authenticated: true}
+}
+
+func TestRefusedStaffReplyIsReportedToItsAuthor(t *testing.T) {
+	tests := []struct {
+		name, prepare, text, reason string
+		maxParts                    int
+		want                        error
+	}{
+		{"opted out", `UPDATE recipients SET sms_opted_out_at = now(), email_opted_out_at = now()`, "Dziękuję", "zrezygnowała", 0, conversations.ErrOptedOut},
+		{"recipient deleted", `DELETE FROM recipients`, "Dziękuję", "nie ma już w bazie", 0, conversations.ErrNoChannel},
+		{"too long", `UPDATE recipients SET email = NULL`, strings.Repeat("a", 400), "za długa", 2, conversations.ErrTooLong},
+		{"only a quote", ``, "", "pusta", 0, conversations.ErrEmptyBody},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := setup(t)
+			ctx := context.Background()
+			b := w.campaign(t, w.teacher)
+			stored, _ := w.camp.Batch(ctx, b.ID)
+			conv := stored.Plan.Recipients[0].ConversationID
+			if tt.prepare != "" {
+				if _, err := w.pool.Exec(ctx, tt.prepare); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := w.policy()
+			p.Defaults.SMSMaxParts = tt.maxParts
+			res, err := w.conv.Receive(ctx, w.staffMail(t, conv, tt.text), p)
+			if !errors.Is(err, tt.want) || res.Notified != 1 {
+				t.Fatalf("Receive() = %+v, %v; want %v and one notice", res, err, tt.want)
+			}
+			var to, body string
+			if err := w.pool.QueryRow(ctx, `SELECT d.to_address, m.body FROM messages m JOIN deliveries d ON d.message_id = m.id
+				WHERE m.kind = 'notice' AND d.status = 'queued'`).Scan(&to, &body); err != nil {
+				t.Fatal(err)
+			}
+			if to != "nauczyciel@szkola.example.test" || !strings.Contains(body, tt.reason) {
+				t.Errorf("notice to %s: %q, want the reason %q", to, body, tt.reason)
+			}
+			var replies int
+			_ = w.pool.QueryRow(ctx, `SELECT count(*) FROM messages WHERE kind = 'reply'`).Scan(&replies)
+			if replies != 0 {
+				t.Errorf("%d replies stored, want none", replies)
+			}
+		})
+	}
+}
+
+func TestForgedStaffReplyGetsNoNotice(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	b := w.campaign(t, w.teacher)
+	stored, _ := w.camp.Batch(ctx, b.ID)
+	in := w.staffMail(t, stored.Plan.Recipients[0].ConversationID, "")
+	in.Authenticated = false
+	if res, err := w.conv.Receive(ctx, in, w.policy()); !errors.Is(err, conversations.ErrStaffNotAuthenticated) || res.Notified != 0 {
+		t.Errorf("Receive() = %+v, %v; want a silent refusal", res, err)
+	}
+}
+
+func TestOptOutConfirmationIsSentOnce(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	w.campaign(t, w.teacher)
+	p := w.policy()
+	p.DefaultNotify, p.DefaultRouting = "none", "app_only"
+	p.OptOutConfirmation = "Nie dostaniesz już SMS-ów ze szkoły."
+	stop := conversations.Inbound{Channel: providers.ChannelSMS, From: w.parent.Phone, To: twoWay, Body: "Stop"}
+	for i, want := range []int{1, 0} {
+		res, err := w.conv.Receive(ctx, stop, p)
+		if err != nil || res.Notified != want {
+			t.Fatalf("STOP #%d: %+v, %v; want %d confirmations", i+1, res, err, want)
+		}
+	}
+	// The outbox holds campaigns and replies back from now on, but not this SMS.
+	jobs, err := outbox.NewPGStore(w.pool).Claim(ctx, providers.ChannelSMS, 10, time.Minute, "w")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("Claim() = %+v, %v; want the confirmation", jobs, err)
+	}
+	if j := jobs[0]; j.To != w.parent.Phone || j.From != twoWay || j.Body != p.OptOutConfirmation {
+		t.Errorf("confirmation = %+v", j)
+	}
+}
+
+func TestReplyOverTheSMSPartLimitIsRefused(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	b := w.campaign(t, w.teacher)
+	stored, _ := w.camp.Batch(ctx, b.ID)
+	in := conversations.ReplyInput{ConversationID: stored.Plan.Recipients[0].ConversationID, AuthorID: w.teacher,
+		Body: strings.Repeat("a", 400), Defaults: w.policy().Defaults}
+	in.Defaults.SMSMaxParts = 2 // the body takes 3
+	in.Channels = []providers.Channel{providers.ChannelEmail, providers.ChannelSMS}
+	if _, _, err := w.conv.Reply(ctx, in); !errors.Is(err, conversations.ErrTooLong) {
+		t.Errorf("both channels: err = %v, want ErrTooLong", err)
+	}
+	in.Channels = []providers.Channel{providers.ChannelEmail}
+	if _, _, err := w.conv.Reply(ctx, in); err != nil {
+		t.Errorf("e-mail only: %v, want no limit", err)
+	}
+	in.Channels, in.Defaults.SMSMaxParts = []providers.Channel{providers.ChannelSMS}, 3
+	if _, _, err := w.conv.Reply(ctx, in); err != nil {
+		t.Errorf("within the limit: %v", err)
 	}
 }

@@ -340,6 +340,9 @@ func (h *Handler) reply(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrOptedOut):
 		httpx.Error(w, http.StatusUnprocessableEntity, httpx.ErrorBody{Code: "opted_out", Message: err.Error()})
 		return
+	case errors.Is(err, ErrTooLong):
+		httpx.Error(w, http.StatusUnprocessableEntity, httpx.ErrorBody{Code: "too_long", Message: err.Error()})
+		return
 	case errors.Is(err, ErrIdempotencyConflict):
 		httpx.Error(w, http.StatusConflict, httpx.ErrorBody{Code: "idempotency_conflict", Message: err.Error()})
 		return

@@ -25,6 +25,9 @@ var (
 	ErrNoChannel = errors.New("recipient cannot be reached on the requested channel")
 	// ErrOptedOut means the recipient opted out of the only requested channel.
 	ErrOptedOut = errors.New("recipient opted out of this channel")
+	// ErrTooLong means the reply needs more SMS parts than allowed. It is never
+	// shortened (the body is the same on every channel).
+	ErrTooLong = errors.New("reply is too long for an SMS")
 	// ErrIdempotencyConflict means the key was used for another reply.
 	ErrIdempotencyConflict = errors.New("idempotency key reused with a different reply")
 	// ErrStaffNotAuthenticated means a reply sent from a staff mailbox failed
@@ -131,7 +134,9 @@ type SendDefaults struct {
 	// inbound e-mail is not set up.
 	ReplyDomain string
 	// SMSFrom is the default 2WAY number or sender name.
-	SMSFrom                    string
+	SMSFrom string
+	// SMSMaxParts is the part limit of one SMS; 0 means no limit.
+	SMSMaxParts                int
 	EmailProvider, SMSProvider string
 	// DryRun pins simulation on the deliveries enqueued with these defaults.
 	DryRun bool
@@ -192,6 +197,9 @@ type ReceivePolicy struct {
 	// OptOutKeywords are compared with the whole SMS, trimmed, case and
 	// diacritics ignored (STOP, REZYGNUJE).
 	OptOutKeywords []string
+	// OptOutConfirmation is the SMS sent once to somebody who just opted out;
+	// empty sends nothing.
+	OptOutConfirmation string
 	// DefaultRouting and DefaultNotify apply when neither the campaign nor the
 	// owner says.
 	DefaultRouting string
@@ -211,6 +219,7 @@ type ReceiveResult struct {
 	// StaffReply: the e-mail came from a staff mailbox (a copy answered) and was
 	// passed on to the recipient as a reply.
 	StaffReply bool
-	// Notified counts the e-mails queued to staff (copy or notice).
+	// Notified counts what was queued besides: e-mails to staff (copy or
+	// notice) and the opt-out confirmation.
 	Notified int
 }

@@ -288,6 +288,9 @@ func (p *Processor) inboundEmail(ctx context.Context, ev Event) (string, error) 
 		RFCMessageID: in.Email.MessageID, InReplyTo: in.Email.InReplyTo, References: in.Email.References,
 		ReceivedAt: in.Email.Date, Attachments: atts, Authenticated: in.Authenticated(),
 	}, cfg.Receive)
+	if err != nil && res.Notified > 0 {
+		p.sent() // the author was told that the reply did not go out
+	}
 	switch {
 	case errors.Is(err, conversations.ErrStaffNotAuthenticated):
 		return "", permanent{"staff reply failed SPF/DKIM"}
@@ -295,6 +298,8 @@ func (p *Processor) inboundEmail(ctx context.Context, ev Event) (string, error) 
 		return "", permanent{"staff reply: recipient opted out of the channel"}
 	case errors.Is(err, conversations.ErrNoChannel):
 		return "", permanent{"staff reply: recipient has no usable channel"}
+	case errors.Is(err, conversations.ErrTooLong):
+		return "", permanent{"staff reply: too long for an SMS"}
 	case errors.Is(err, conversations.ErrEmptyBody):
 		return "", permanent{"staff reply: empty body"}
 	}
