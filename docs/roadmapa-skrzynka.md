@@ -11,17 +11,15 @@ większy PR, **L** kilka PR-ów.
 
 - Wątki po osobach, liczniki nieprzeczytanych, wyszukiwanie po nazwisku, archiwum i zamykanie.
 - Odpowiedź tym kanałem, którym ktoś napisał, `Ctrl+Enter`, status doręczenia przy wiadomości.
+- Lista i wątek obok siebie, skróty klawiszowe, „Cofnij”, oznaczanie jako nieprzeczytane.
+- Lista i otwarty wątek odświeżają się same co 20 sekund.
 - Kopia dawnej wysyłki jako podstawa nowej, ostrzeżenie przed porzuceniem niewysłanej treści.
 
 ## Czego brakuje komuś z Gmaila
 
 | Nawyk | Dziś w DoYouSend |
 |---|---|
-| Lista i wątek obok siebie | Każdy wątek to osobna strona, powrót przeładowuje listę |
-| „Cofnij” po każdej akcji | Archiwizacja od ręki, przywracanie przez zakładkę „Archiwum” |
-| Oznacz jako nieprzeczytane | Nie da się, otwarcie wątku jest nieodwracalne |
-| Nowa wiadomość pojawia się sama | Co minutę odświeża się tylko licznik, nie lista ani otwarty wątek |
-| Szkic zapisuje się sam | Zamknięcie karty kasuje szkic |
+| Szkic zapisuje się sam | Odpowiedź czeka przy przełączaniu rozmów, ale zamknięcie karty ją kasuje (po ostrzeżeniu) |
 | Szukanie w treści | Tylko imię i nazwisko |
 | Zaznacz wiele i zarchiwizuj | Po jednym wątku |
 | Zaplanuj wysyłkę | Brak, choć `description.md` wymienia statusy „wersja robocza”, „zaplanowana” i „anulowana” |
@@ -35,7 +33,7 @@ większy PR, **L** kilka PR-ów.
 - [x] SMS potwierdzający rezygnację, włączany w panelu
 - [ ] Format SMS-ów przychodzących sprawdzony na prawdziwym koncie SMSPlanet (**czeka na konto**)
 
-## Etap 1. Znajomy układ i odruchy
+## Etap 1. Znajomy układ i odruchy (zrobione 2026-12-22 oprócz 1.2)
 
 Największa zmiana odczuć przy małym ryzyku: prawie sam frontend.
 
@@ -46,7 +44,7 @@ Największa zmiana odczuć przy małym ryzyku: prawie sam frontend.
 | 1.3 | **„Cofnij” w powiadomieniu** po archiwizacji i zamknięciu, a po akcji od razu następny wątek | S | – |
 | 1.4 | **Oznacz jako nieprzeczytane** | S | cofnięcie `conversation_reads` |
 | 1.5 | **Lista i otwarty wątek odświeżają się same**, z komunikatem „Nowa odpowiedź” zamiast skoku treści | S | – |
-| 1.6 | **Skróty klawiszowe:** `j`/`k` w dół i w górę, `Enter` otwórz, `e` archiwum, `r` odpowiedz, `Shift+U` nieprzeczytane, `/` szukaj, `c` nowa, `?` ściąga. Wyłączane w „Moje konto”, nieaktywne podczas pisania | S | – |
+| 1.6 | **Skróty klawiszowe:** `j`/`k` w dół i w górę, `Enter` otwórz, `e` archiwum, `r` odpowiedz, `Shift+U` nieprzeczytane, `/` szukaj, `c` nowa, `?` ściąga. `z` cofa ostatnią zmianę. Wyłączane w ściądze pod `?`, nieaktywne podczas pisania | S | – |
 | 1.7 | **Akcje na wierszu** po najechaniu i po fokusie z klawiatury | S | – |
 | 1.8 | **Daty jak w poczcie:** `14:32`, `wczoraj`, `3 gru`, pełna data w podpowiedzi | S | – |
 
@@ -108,7 +106,7 @@ jednym kliknięciem.
 ## Kolejność
 
 1. Etap 0: został tylko test na prawdziwym koncie SMSPlanet.
-2. **Pierwsza paczka:** 1.1, 1.3, 1.4, 1.5, 1.6 i 1.8. Po niej skrzynka zachowuje się jak poczta.
+2. **Pierwsza paczka (zrobiona):** 1.1 i 1.3–1.8. Skrzynka zachowuje się jak poczta.
 3. **Druga paczka:** 2.1, 2.2 i 2.5, żeby nic nie ginęło i dało się cofnąć pomyłkę.
 4. Potem 2.3 (jest w specyfikacji), 3.1 i 3.2. Resztę ustawiamy po uwagach nauczycieli.
 
